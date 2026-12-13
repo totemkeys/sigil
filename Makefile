@@ -1,6 +1,9 @@
 APPLE_REPO := apple/password-manager-resources
 APPLE_DATA := data/apple
 
+# bash for `set -o pipefail`, which POSIX sh (e.g. dash) may not support.
+SHELL := bash
+
 # Generator settings for site-compat. Lowering LENGTH or SYMBOLS usually also
 # needs a lower MIN_BITS, because the crate refuses weak policies.
 COUNT ?= 3000
@@ -23,6 +26,7 @@ help:
 unexport SYMBOLS
 site-compat: export SITE_COMPAT_SYMBOLS = $(value SYMBOLS)
 site-compat:
+	set -o pipefail; \
 	cargo run -q --example site_compat_gen -- $(COUNT) $(LENGTH) "$$SITE_COMPAT_SYMBOLS" $(MIN_BITS) \
 		| python3 scripts/site_compat.py $(addprefix --site ,$(SITES))
 
