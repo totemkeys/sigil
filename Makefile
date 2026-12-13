@@ -16,9 +16,11 @@ help:
 	@echo "                        e.g. make site-compat LENGTH=16 SYMBOLS='!#\$$%@' MIN_BITS=64 SITES='chase.com paypal.com'"
 	@echo "make update-apple-data  refresh $(APPLE_DATA) from $(APPLE_REPO)"
 
-# $(value SYMBOLS) keeps make from expanding the `$` that symbol sets often contain.
+# SYMBOLS reaches the shell through the environment, so no symbol can break
+# the recipe's quoting. $(value ...) also stops make from expanding `$`.
+site-compat: export SITE_COMPAT_SYMBOLS = $(value SYMBOLS)
 site-compat:
-	cargo run -q --example site_compat_gen -- $(COUNT) $(LENGTH) '$(value SYMBOLS)' $(MIN_BITS) \
+	cargo run -q --example site_compat_gen -- $(COUNT) $(LENGTH) "$$SITE_COMPAT_SYMBOLS" $(MIN_BITS) \
 		| python3 scripts/site_compat.py $(addprefix --site ,$(SITES))
 
 update-apple-data:
