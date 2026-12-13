@@ -2,9 +2,9 @@
 Cryptographically strong password and token generator built for **Totem** and
 AI agents.
 
-`totem-sigil` follows a two-layer API: dead-simple top-level functions with
-128-bit+ defaults for the 90% case, and reusable compiled builders when you
-need custom site policies or token formats.
+Call [`password()`] or [`token()`] for a strong secret with no setup. When a
+site has its own password rules, or you want a different token format, use
+[`Password::builder()`] or [`Token::builder()`].
 
 # Example: one-liners
 
