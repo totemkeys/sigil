@@ -61,7 +61,7 @@ fn main() -> Result<(), totem_sigil::Error> {
         .digits(true)
         .custom_symbols("!@#$%&*")
         .exclude_ambiguous(true)
-        .exclude("lI")
+        .exclude("Zz")
         .build()?;
 
     let pw = policy.generate()?;
@@ -82,9 +82,10 @@ Key options:
   ASCII (`0x21..=0x7E`); control characters, whitespace, bidi overrides, and
   non-ASCII characters are rejected with `ErrorKind::InvalidSymbol`.
 * **Exclusions**: `.exclude_ambiguous(true)` removes `0`, `O`, `1`, `l`, `I`,
-  and `|`. `.exclude(...)` appends characters to an internal fixed ASCII bitmap
+  and `|`. `.exclude(...)` appends ASCII characters to an internal fixed bitmap
   (calling it multiple times accumulates exclusions without allocating heap
-  memory).
+  memory; non-ASCII characters are silently ignored since password alphabets
+  are strictly printable ASCII).
 * **Class guarantees**: `.require_each_class(true)` (default) guarantees at
   least one character from every enabled class via uniform whole-password
   rejection sampling (never inject-and-shuffle). Disable with

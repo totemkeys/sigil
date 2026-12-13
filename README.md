@@ -5,8 +5,9 @@ Rust, built for **Totem** and AI agents. By default, it generates 24-character
 ASCII passwords (~154.9 bits of entropy) and 32-byte URL-safe Base64 tokens
 (256 bits) directly from the operating system CSPRNG, enforces a 128-bit
 default entropy floor, redacts secrets automatically in logs, and scrubs memory
-on drop. Core arithmetic, uniformity, and encoding primitives are formally
-verified with [Verus](https://verus-lang.github.io/verus/guide/).
+on drop. Big-integer arithmetic, unbiased rejection sampling, and RFC 4648
+encoders are formally verified with
+[Verus](https://verus-lang.github.io/verus/guide/).
 
 [![Build status](https://github.com/totemkeys/sigil/actions/workflows/ci.yml/badge.svg)](https://github.com/totemkeys/sigil/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/totem-sigil.svg)](https://crates.io/crates/totem-sigil)
@@ -26,7 +27,6 @@ for release history.
 * [User Guide](https://github.com/totemkeys/sigil/blob/main/GUIDE.md)
 * [Frequently Asked Questions](https://github.com/totemkeys/sigil/blob/main/FAQ.md)
 * [Security & Formal Verification](#security--formal-verification)
-* [Performance](#performance)
 * [Building & Testing](#building--testing)
 
 ### Usage
@@ -53,6 +53,7 @@ fn main() -> Result<(), sigil::Error> {
 
     // Explicitly expose when handing to a vault or form.
     println!("length={} entropy={:.1} bits", pw.len(), pw.entropy_bits());
+    assert_eq!(token.entropy_bits(), 256.0);
     let _raw: &str = pw.expose();
     Ok(())
 }
@@ -149,8 +150,7 @@ fn main() -> Result<(), totem_sigil::Error> {
 
 Core arithmetic, indexing, bijection, and encoding primitives are formally
 verified with [Verus](https://verus-lang.github.io/verus/guide/) (Z3 SMT)
-directly on the production functions via `#[verus_spec]` (135 verified proof
-obligations, 0 errors):
+directly on the production functions via `#[verus_spec]`:
 
 * **Exact unbiased rejection sampling (`src/rng.rs`):** `rejection_threshold`
   equals `2^64 mod bound`, `(2^64 - threshold) % bound == 0`, an explicit
@@ -190,17 +190,6 @@ instead): end-to-end sampling distribution over full `Password::generate`,
 entropy quality, `zeroize` compiler lowering, `subtle` equality assembly, and
 hardware constant-time execution.
 
-### Performance
-
-Measured in `--release` mode on Apple Silicon (compiling reusable generators
-once, generating 100,000 secrets):
-
-| Workload | Throughput | Latency |
-| -------- | ---------- | ------- |
-| Default `Password` (24 chars, all classes) | ~850,000 / sec | ~1.18 µs / password |
-| Default `Password` (8 threads) | ~1,360,000 / sec | — |
-| Prefixed `Token` (32 bytes, `ttm_` Base64Url) | ~2,340,000 / sec | ~0.43 µs / token |
-
 ### Building & Testing
 
 ```bash
@@ -214,7 +203,3 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 # Formal verification (unpublished harness; published crate does not depend on vstd)
 cargo verus verify --manifest-path verify/Cargo.toml --locked
 ```
-
-### License
-
-Licensed under the [MIT License](LICENSE).

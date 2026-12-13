@@ -18,8 +18,8 @@ and AI agents:
   memorize 10 random words, and 79 bytes overflows bcrypt's 72-byte truncation
   limit as well as many 64-character form caps. By contrast, a 24-character
   ASCII password gives ~154.9 bits in a third of the length. Dropping built-in
-  wordlists also keeps the crate pure MIT (no third-party CC-BY data files) and
-  under 40 KiB compressed.
+  wordlists also keeps the crate pure MIT with no third-party CC-BY data files
+  and a minimal package footprint.
 * **PINs**: Short numeric PINs (4–6 digits, 13–20 bits) rely entirely on
   hardware/server throttling and have nowhere near cryptographic entropy.
 
@@ -39,8 +39,8 @@ logs. Zero-entropy policies (only 1 possible password) are always rejected.
 * **ASCII-only (`0x21..=0x7E`)**: Every keyboard layout can reach ASCII, sites
   handle it reliably without Unicode normalization (NFC vs. NFD) lockouts, and
   every character is 1 byte (avoiding premature bcrypt 72-byte truncation from
-  multi-byte UTF-8). Adding 3 ASCII characters adds ~19 bits of entropy — far
-  more than expanding to Unicode ever could.
+  multi-byte UTF-8). Increasing length by 3 ASCII characters adds ~19 bits of
+  entropy — far more than expanding to Unicode ever could.
 * **Dead keys (`^`, `~`)**: On US-International, French, German, Portuguese,
   and other layouts, `^` and `~` wait for the next key and compose accented
   characters (`^` + `a` → `â`). Leaving them out of `DEFAULT_SYMBOLS` alongside
@@ -52,8 +52,9 @@ logs. Zero-entropy policies (only 1 possible password) are always rejected.
 
 Picking one character from each required class, filling the remaining slots
 from the full pool, and shuffling **does not** produce a uniform distribution
-over valid passwords (it subtly over-weights passwords with more characters from
-smaller classes).
+over valid passwords: each password's probability is proportional to the
+product of its per-class character counts (for disjoint classes), so passwords
+that spread characters evenly across classes are over-weighted.
 
 `totem-sigil` instead draws full candidate passwords uniformly from the entire
 pool and rejects candidates missing any required class (with an exact closed
@@ -66,8 +67,7 @@ heuristic.
 
 ### What does Verus verify — and what doesn't it verify?
 
-Verus formally verifies **135 proof obligations** directly on the production
-primitives using Z3 SMT:
+Verus formally verifies core production primitives directly using Z3 SMT:
 
 * Exact unbiased `2^64 mod n` rejection threshold and a full 1-to-1 bijection
   proving every bucket in `0..bound` has exact preimage count
@@ -84,11 +84,13 @@ primitives using Z3 SMT:
 * Exact output lengths, RFC 4648 alphabet membership, and full **injectivity**
   (`encode(a) == encode(b) ==> a == b`) for `Base64Url`, `Hex`, and `Base32`.
 
-Verus does **not** verify: OS CSPRNG cryptographic quality (`getrandom`),
-compiler volatile lowering (`zeroize`), `subtle` assembly, `f64` entropy
-approximation, `build()` policy compilation, or hardware constant-time
-execution. Those are covered by our unit/integration tests and trusted
-RustCrypto/rust-random crates.
+Verus does **not** verify: end-to-end sampling distribution over full
+`Password::generate`, `build()` policy compilation, `f64` entropy
+approximation, OS CSPRNG cryptographic quality (`getrandom`), compiler volatile
+lowering (`zeroize`), `subtle` assembly, or hardware constant-time execution.
+Those are covered by our unit/integration tests and widely used upstream
+crates (`getrandom` from rust-random, `zeroize` from RustCrypto, and `subtle`
+from dalek-cryptography).
 
 ### Is `totem-sigil` constant-time?
 

@@ -22,14 +22,17 @@ Highlights:
   (never falling back to biased inject-and-shuffle).
 * Strict input validation and allocation caps: printable non-whitespace ASCII
   (`0x21..=0x7E`) for custom symbols, dead-key-free default symbols (`^`, `~`,
-  quotes, backticks, and backslashes excluded), 12-byte `[A-Za-z0-9_-]` token
-  prefixes, and hard caps of 4,096 password characters and 1,024 token bytes.
+  quotes, backticks, and backslashes excluded), token prefixes of up to 12
+  bytes of `[A-Za-z0-9_-]`, and hard caps of 4,096 password characters and
+  1,024 token bytes.
 * Leak-resistant `Secret` wrapper with redacted `Display`/`Debug`, automatic
   memory zeroization on drop (`zeroize`), and constant-time equal-length
   comparison (`subtle`).
 * Best-effort branchless RFC 4648 encoders (`Base64Url`, `Hex`, `Base32`) and
-  selection/swap primitives with 135 Verus formal verification proofs in the
-  unpublished `verify/` harness (zero `vstd` dependency in the published
-  crate).
+  selection/swap primitives.
+* 135 Verus-verified functions and lemmas covering rejection sampling,
+  big-integer arithmetic, branchless selection/swaps, class masks, default
+  entropy bounds, and RFC 4648 encoders in the unpublished `verify/` harness
+  (zero `vstd` dependency in the published crate).
 * `#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`, MSRV 1.85, and only
   three runtime dependencies (`getrandom`, `zeroize`, `subtle`).
