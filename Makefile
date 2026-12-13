@@ -23,11 +23,20 @@ site-compat:
 	cargo run -q --example site_compat_gen -- $(COUNT) $(LENGTH) "$$SITE_COMPAT_SYMBOLS" $(MIN_BITS) \
 		| python3 scripts/site_compat.py $(addprefix --site ,$(SITES))
 
+# Everything is downloaded and checked in a temporary directory first, so a
+# failed refresh never leaves new rules next to stale provenance.
 update-apple-data:
-	@sha=$$(gh api repos/$(APPLE_REPO)/commits/main -q .sha) && \
-	date=$$(gh api repos/$(APPLE_REPO)/commits/$$sha -q .commit.committer.date | cut -c1-10) && \
-	base=https://raw.githubusercontent.com/$(APPLE_REPO)/$$sha && \
-	curl -sfL -o $(APPLE_DATA)/password-rules.json $$base/quirks/password-rules.json && \
-	curl -sfL -o $(APPLE_DATA)/LICENSE.md $$base/LICENSE.md && \
-	perl -pi -e "s/^Pinned commit: .*/Pinned commit: \`$$sha\` ($$date)./" $(APPLE_DATA)/README.md && \
+	@set -e; \
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	sha=$$(gh api repos/$(APPLE_REPO)/commits/main -q .sha); \
+	date=$$(gh api repos/$(APPLE_REPO)/commits/$$sha -q .commit.committer.date | cut -c1-10); \
+	test -n "$$sha" && test -n "$$date"; \
+	base=https://raw.githubusercontent.com/$(APPLE_REPO)/$$sha; \
+	curl -sfL -o "$$tmp/password-rules.json" "$$base/quirks/password-rules.json"; \
+	curl -sfL -o "$$tmp/LICENSE.md" "$$base/LICENSE.md"; \
+	python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); ok = bool(d) and all(isinstance(v.get("password-rules"), str) for v in d.values()); sys.exit(0 if ok else "unexpected rules format")' "$$tmp/password-rules.json"; \
+	test -s "$$tmp/LICENSE.md"; \
+	perl -p -e "s/^Pinned commit: .*/Pinned commit: \`$$sha\` ($$date)./" $(APPLE_DATA)/README.md > "$$tmp/README.md"; \
+	grep -q "$$sha" "$$tmp/README.md"; \
+	mv "$$tmp/password-rules.json" "$$tmp/LICENSE.md" "$$tmp/README.md" $(APPLE_DATA)/; \
 	echo "pinned $(APPLE_DATA) to $$sha ($$date)"
