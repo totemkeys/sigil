@@ -18,6 +18,9 @@ help:
 
 # SYMBOLS reaches the shell through the environment, so no symbol can break
 # the recipe's quoting. $(value ...) also stops make from expanding `$`.
+# Make exports command-line variables by expanding them, which fails on
+# values like `$(`, so SYMBOLS itself is never exported.
+unexport SYMBOLS
 site-compat: export SITE_COMPAT_SYMBOLS = $(value SYMBOLS)
 site-compat:
 	cargo run -q --example site_compat_gen -- $(COUNT) $(LENGTH) "$$SITE_COMPAT_SYMBOLS" $(MIN_BITS) \
