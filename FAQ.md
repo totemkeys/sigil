@@ -1,0 +1,110 @@
+Frequently Asked Questions
+==========================
+
+### Why is the crate called `totem-sigil` instead of `sigil`?
+
+`sigil` was already registered on crates.io by an unrelated crate. The GitHub
+repository lives at `totemkeys/sigil` and publishes as `totem-sigil` (Rust
+import name `totem_sigil`). If you prefer a short import in your code, alias
+it with `use totem_sigil as sigil;`.
+
+### Why no passphrases or PINs?
+
+`totem-sigil` focuses on 128-bit+ cryptographic secrets for password managers
+and AI agents:
+
+* **Passphrases**: With the 7,776-word EFF large wordlist (~12.92 bits/word),
+  reaching 128 bits takes **10 words** (~79 characters). Almost nobody can
+  memorize 10 random words, and 79 bytes overflows bcrypt's 72-byte truncation
+  limit as well as many 64-character form caps. By contrast, a 24-character
+  ASCII password gives ~154.9 bits in a third of the length. Dropping built-in
+  wordlists also keeps the crate pure MIT (no third-party CC-BY data files) and
+  under 40 KiB compressed.
+* **PINs**: Short numeric PINs (4–6 digits, 13–20 bits) rely entirely on
+  hardware/server throttling and have nowhere near cryptographic entropy.
+
+### Why does `build()` enforce a 128-bit default entropy floor? What about older sites?
+
+128 bits is aligned with long-term symmetric security-strength targets in NIST
+SP 800-57, ensuring callers and autonomous agents cannot accidentally generate
+weak secrets (such as an 8-byte token or a 12-character password).
+
+For legacy websites that cap passwords at 12–16 characters (~77–103 bits), opt
+down explicitly with `.minimum_entropy_bits(80)`. That keeps legacy support
+working while making every downgraded policy explicit in code review and audit
+logs. Zero-entropy policies (only 1 possible password) are always rejected.
+
+### Why are passwords ASCII-only, and why are `^` and `~` excluded by default?
+
+* **ASCII-only (`0x21..=0x7E`)**: Every keyboard layout can reach ASCII, sites
+  handle it reliably without Unicode normalization (NFC vs. NFD) lockouts, and
+  every character is 1 byte (avoiding premature bcrypt 72-byte truncation from
+  multi-byte UTF-8). Adding 3 ASCII characters adds ~19 bits of entropy — far
+  more than expanding to Unicode ever could.
+* **Dead keys (`^`, `~`)**: On US-International, French, German, Portuguese,
+  and other layouts, `^` and `~` wait for the next key and compose accented
+  characters (`^` + `a` → `â`). Leaving them out of `DEFAULT_SYMBOLS` alongside
+  quotes, backticks, and backslashes avoids typing lockouts at a cost of less
+  than 1 bit (155.7 → 154.9 bits). Callers who explicitly want `^` or `~` can
+  still include them via `.custom_symbols(...)`.
+
+### Why does `Password::generate` use rejection sampling instead of injecting one character per class and shuffling?
+
+Picking one character from each required class, filling the remaining slots
+from the full pool, and shuffling **does not** produce a uniform distribution
+over valid passwords (it subtly over-weights passwords with more characters from
+smaller classes).
+
+`totem-sigil` instead draws full candidate passwords uniformly from the entire
+pool and rejects candidates missing any required class (with an exact closed
+form when `length == required_classes` and classes are disjoint, where
+permutation *is* mathematically uniform). Before compiling a policy, `build()`
+computes the single-trial success probability via non-recursive $O(2^k)$
+inclusion–exclusion and rejects policies that cannot succeed reliably within
+4,096 trials (`(1 - p)^4096 <= 1e-9`) instead of ever falling back to a biased
+heuristic.
+
+### What does Verus verify — and what doesn't it verify?
+
+Verus formally verifies **135 proof obligations** directly on the production
+primitives using Z3 SMT:
+
+* Exact unbiased `2^64 mod n` rejection threshold and a full 1-to-1 bijection
+  proving every bucket in `0..bound` has exact preimage count
+  `floor(2^64 / bound)`.
+* Bounds and exact copying of buffered RNG chunks (`copy_buffered_chunk`).
+* Functional equivalence and multiset preservation of branchless selection and
+  swaps (`ct_select_u8`, `ct_swap_u8`).
+* Exact multi-limb `BigUint` arithmetic (`mul`, `add`, `sub`, `bit_len`) used
+  for boundary entropy enforcement.
+* Exact character-class bitmask iff soundness (`collect_class_mask`) and exact
+  excluded-character counting (`count_excluded_by_subset`).
+* Exact integer proofs tying the default password and token constants to the
+  default 128-bit floor.
+* Exact output lengths, RFC 4648 alphabet membership, and full **injectivity**
+  (`encode(a) == encode(b) ==> a == b`) for `Base64Url`, `Hex`, and `Base32`.
+
+Verus does **not** verify: OS CSPRNG cryptographic quality (`getrandom`),
+compiler volatile lowering (`zeroize`), `subtle` assembly, `f64` entropy
+approximation, `build()` policy compilation, or hardware constant-time
+execution. Those are covered by our unit/integration tests and trusted
+RustCrypto/rust-random crates.
+
+### Is `totem-sigil` constant-time?
+
+* `Secret::eq` uses `subtle::ConstantTimeEq` (constant-time for equal-length
+  secrets; returns `false` immediately on differing lengths).
+* Password character selection, class-mask checks, permutation swaps, and RFC
+  4648 token encoders are written in **best-effort branchless** Rust with zero
+  secret-indexed lookup tables.
+* Because portable Rust has no LLVM timing guarantees and `value % bound` uses
+  hardware division, `totem-sigil` does **not** claim formal hardware
+  constant-time guarantees (e.g., against hostile co-resident SGX enclave
+  attackers).
+
+### Why are `PasswordBuilder` and `TokenBuilder` `Clone` instead of `Copy`?
+
+Even though both builders use fixed zero-allocation stack tables internally,
+omitting `Copy` from the public API avoids a SemVer lock-in: future minor
+versions can add builder fields that allocate if ever needed without breaking
+downstream callers.
