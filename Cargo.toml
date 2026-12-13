@@ -1,0 +1,33 @@
+[package]
+name = "totem-sigil"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = """
+Cryptographically strong password and token generator for Totem and AI agents.
+"""
+documentation = "https://docs.rs/totem-sigil"
+repository = "https://github.com/totemkeys/sigil"
+readme = "README.md"
+keywords = ["password", "token", "generator", "security", "crypto"]
+categories = ["cryptography", "authentication"]
+license = "MIT"
+include = [
+    "src/**",
+    "tests/**",
+    "Cargo.toml",
+    "LICENSE",
+    "README.md",
+]
+
+[lib]
+name = "totem_sigil"
+bench = false
+
+[dependencies]
+getrandom = "0.4"
+subtle = "2.6"
+zeroize = "1.9"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
