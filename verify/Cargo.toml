@@ -1,0 +1,22 @@
+[package]
+name = "totem-sigil-verify"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "totem_sigil"
+path = "../src/lib.rs"
+bench = false
+
+[dependencies]
+getrandom = "0.4"
+subtle = "2.6"
+vstd = "=0.0.0-2026-12-06-0432"
+zeroize = "1.9"
+
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
