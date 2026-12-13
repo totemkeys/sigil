@@ -16,6 +16,7 @@ include = [
     "src/**",
     "tests/**",
     "Cargo.toml",
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
 ]
