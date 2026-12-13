@@ -13,12 +13,12 @@ keywords = ["password", "token", "generator", "security", "crypto"]
 categories = ["cryptography", "authentication"]
 license = "MIT"
 include = [
-    "src/**",
-    "tests/**",
-    "Cargo.toml",
-    "CHANGELOG.md",
-    "LICENSE",
-    "README.md",
+    "/src/**",
+    "/tests/**",
+    "/Cargo.toml",
+    "/CHANGELOG.md",
+    "/LICENSE",
+    "/README.md",
 ]
 
 [lib]
