@@ -138,6 +138,24 @@ def failures(password, rule):
     return reasons
 
 
+def matching_domain(site, raw):
+    """Return the key in `raw` whose rules apply to `site`, or None.
+
+    A rule for `example.com` also covers every subdomain of it, unless the
+    entry sets `exact-domain-match-only`. The most specific key wins.
+    """
+    labels = site.strip().rstrip(".").lower().split(".")
+    for i in range(len(labels) - 1):
+        candidate = ".".join(labels[i:])
+        entry = raw.get(candidate)
+        if entry is None:
+            continue
+        if i > 0 and entry.get("exact-domain-match-only", False):
+            continue
+        return candidate
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--rules", type=Path, default=DEFAULT_RULES)
@@ -195,11 +213,13 @@ def main():
         )
 
     for site in args.site:
-        if site not in rules:
+        domain = matching_domain(site, raw)
+        if domain is None:
             print(f"\n{site}: not in rules data")
             continue
-        print(f"\n{site}: rejects {reject_rate[site]:.1%}")
-        print(f"  {raw[site]['password-rules']}")
+        source = "" if domain == site else f" (rules for {domain})"
+        print(f"\n{site}{source}: rejects {reject_rate[domain]:.1%}")
+        print(f"  {raw[domain]['password-rules']}")
 
 
 if __name__ == "__main__":
