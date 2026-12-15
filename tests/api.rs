@@ -79,40 +79,48 @@ fn policy_entropy_matches_generated_secret_entropy() {
 }
 
 #[test]
-fn digit_chi_squared_uniformity_sanity_check() {
-    // Draw 10,000 digits uniformly (5 x 2,000); expected count per digit is
-    // 1,000. A generous threshold (df=9, p < 1e-6 => ~41.8) catches gross
-    // modulo bias without introducing test flakiness.
+fn default_pool_chi_squared_uniformity_sanity_check() {
+    // Draw 88,000 characters uniformly from the default 88-character pool
+    // (22 x 4,000; expected count per character is 1,000). A single-byte
+    // modulo bug (`value & 0xff` mod 88) leaves 80 characters at 3/256 and 8
+    // at 2/256, giving E[chi_sq] ≈ 946 (std ≈ 60).
+    // For df = 87, threshold 175.0 has false-failure probability P ≈ 7.1e-8
+    // (< 1e-6; the exact 1e-6 critical value is 164.64).
+    const POOL_LEN: usize = 88;
+    const PASSWORDS: usize = 22;
+    const LENGTH: usize = 4_000;
+    const EXPECTED: f64 = (PASSWORDS * LENGTH) as f64 / POOL_LEN as f64;
+    const THRESHOLD: f64 = 175.0;
+
     let policy = Password::builder()
-        .length(2_000)
-        .uppercase(false)
-        .lowercase(false)
-        .symbols(false)
-        .digits(true)
+        .length(LENGTH)
         .require_each_class(false)
         .build()
         .unwrap();
-    let mut counts = [0usize; 10];
-    for _ in 0..5 {
+    let mut counts = [0usize; 128];
+    for _ in 0..PASSWORDS {
         let secret = policy.generate().unwrap();
-        for b in secret.expose_bytes() {
-            let digit = (b - b'0') as usize;
-            counts[digit] += 1;
+        for &b in secret.expose_bytes() {
+            counts[usize::from(b)] += 1;
         }
     }
 
-    let expected = 1000.0;
-    let chi_sq: f64 = counts
+    let observed: Vec<usize> =
+        counts.iter().copied().filter(|&c| c > 0).collect();
+    assert_eq!(observed.len(), POOL_LEN);
+
+    let chi_sq: f64 = observed
         .iter()
         .map(|&c| {
-            let diff = c as f64 - expected;
-            (diff * diff) / expected
+            let diff = c as f64 - EXPECTED;
+            (diff * diff) / EXPECTED
         })
         .sum();
     assert!(
-        chi_sq < 45.0,
-        "unexpectedly skewed digit distribution: chi_sq={chi_sq}, \
-         counts={counts:?}",
+        chi_sq < THRESHOLD,
+        "unexpectedly skewed character distribution: chi_sq={chi_sq:.2} \
+         >= {THRESHOLD} (df={})",
+        POOL_LEN - 1,
     );
 }
 
