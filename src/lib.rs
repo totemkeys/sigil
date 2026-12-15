@@ -74,10 +74,10 @@ assert_eq!(legacy_pw.len(), 16);
   space, with pre-flight validation rejecting policies that cannot be sampled
   reliably instead of falling back to biased heuristics.
 * **Best-effort branchless core**: Password character selection, class-mask
-  checks, permutation swaps, and RFC 4648 token encoders avoid secret-dependent
-  branches and secret-indexed table lookups in Rust source (note that LLVM is
-  not barrier-constrained and hardware integer division in `value % bound` may
-  vary in latency on some CPUs).
+  checks, permutation swaps, and token encoders avoid secret-dependent branches
+  and secret-indexed table lookups in Rust source (note that LLVM is not
+  barrier-constrained and hardware integer division in `value % bound` may vary
+  in latency on some CPUs).
 * **Leak-resistant secrets**: [`Secret`] wraps `Zeroizing<String>`, redacts
   both `Debug` and `Display`, compares equal-length secrets in constant time
   via `subtle`, and scrubs memory on drop.

@@ -96,8 +96,8 @@ upstream crates (`getrandom` from rust-random, `zeroize` from RustCrypto, and
 
 * `Secret::eq` uses `subtle::ConstantTimeEq` (constant-time for equal-length
   secrets; returns `false` immediately on differing lengths).
-* Password character selection, class-mask checks, permutation swaps, and RFC
-  4648 token encoders are written in **best-effort branchless** Rust with zero
+* Password character selection, class-mask checks, permutation swaps, and
+  token encoders are written in **best-effort branchless** Rust with zero
   secret-indexed lookup tables.
 * Because portable Rust has no LLVM timing guarantees and `value % bound` uses
   hardware division, `totem-sigil` does **not** claim formal hardware

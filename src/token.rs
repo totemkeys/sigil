@@ -145,7 +145,7 @@ impl Token {
         let raw_out = std::mem::take(&mut *out_bytes);
         let out = Zeroizing::new(
             String::from_utf8(raw_out)
-                .expect("token prefix and RFC 4648 output are valid ASCII"),
+                .expect("token prefix and encoder output are valid ASCII"),
         );
         Ok(Secret::new(out, self.entropy_bits))
     }
