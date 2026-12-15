@@ -1,6 +1,6 @@
-//! Best-effort branchless RFC 4648 encoders (Hex, URL-safe Base64, Base32)
-//! with Verus proofs of exact output length, alphabet membership, and
-//! injectivity (zero entropy loss).
+//! Best-effort branchless token encoders (lowercase hexadecimal, RFC 4648
+//! URL-safe Base64, and RFC 4648 Base32) with Verus proofs of exact output
+//! length, alphabet membership, and injectivity (zero entropy loss).
 
 #[cfg(verus_only)]
 use vstd::prelude::*;
@@ -471,7 +471,7 @@ proof fn lemma_encode_base32_injective(
 
 } // verus!
 
-/// Branchless constant-time comparison: returns `1` if `a >= b`, else `0`.
+/// Branchless comparison: returns `1` if `a >= b`, else `0`.
 #[cfg_attr(verus_only, verus_spec(bit =>
     ensures
         bit == (if a >= b { 1u8 } else { 0u8 }),
@@ -489,7 +489,7 @@ fn ct_ge_bit(a: u8, b: u8) -> u8 {
     bit
 }
 
-/// Branchless constant-time RFC 4648 lowercase hex encoder for `0..16`.
+/// Branchless lowercase hexadecimal encoder for `0..16`.
 #[cfg_attr(verus_only, verus_spec(b =>
     requires idx < 16,
     ensures
@@ -501,7 +501,7 @@ fn hex_char(idx: u8) -> u8 {
     b'0' + idx + ct_ge_bit(idx, 10) * 39
 }
 
-/// Branchless constant-time RFC 4648 URL-safe Base64 encoder for `0..64`.
+/// Branchless RFC 4648 URL-safe Base64 encoder for `0..64`.
 #[cfg_attr(verus_only, verus_spec(b =>
     requires idx < 64,
     ensures
@@ -515,7 +515,7 @@ fn base64url_char(idx: u8) -> u8 {
     pos - neg
 }
 
-/// Branchless constant-time RFC 4648 Base32 encoder for `0..32`.
+/// Branchless RFC 4648 Base32 encoder for `0..32`.
 #[cfg_attr(verus_only, verus_spec(b =>
     requires idx < 32,
     ensures
@@ -527,8 +527,7 @@ fn base32_char(idx: u8) -> u8 {
     b'A' + idx - ct_ge_bit(idx, 26) * 41
 }
 
-/// Encode `bytes` as lowercase RFC 4648 hexadecimal using branchless
-/// arithmetic.
+/// Encode `bytes` as lowercase hexadecimal using branchless arithmetic.
 #[cfg_attr(verus_only, verus_spec(out =>
     requires
         bytes@.len() <= usize::MAX / 2,
