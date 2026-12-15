@@ -234,15 +234,40 @@ pub(crate) fn copy_buffered_chunk(
     (pos + take, written + take)
 }
 
-/// A buffered OS CSPRNG whose internal byte buffer is zeroized on drop.
-pub(crate) struct Csprng {
+/// Where a [`Csprng`] draws its raw random bytes from.
+pub(crate) trait ByteSource {
+    fn fill(&mut self, dest: &mut [u8]) -> Result<(), getrandom::Error>;
+}
+
+/// The operating system CSPRNG, via [`getrandom::fill`].
+pub(crate) struct OsSource;
+
+impl ByteSource for OsSource {
+    fn fill(&mut self, dest: &mut [u8]) -> Result<(), getrandom::Error> {
+        getrandom::fill(dest)
+    }
+}
+
+/// A buffered CSPRNG whose internal byte buffer is zeroized on drop.
+pub(crate) struct Csprng<S: ByteSource = OsSource> {
+    source: S,
     buf: Zeroizing<[u8; BUFFER_SIZE]>,
     pos: usize,
 }
 
 impl Csprng {
     pub(crate) fn new() -> Csprng {
-        Csprng { buf: Zeroizing::new([0u8; BUFFER_SIZE]), pos: BUFFER_SIZE }
+        Csprng::from_source(OsSource)
+    }
+}
+
+impl<S: ByteSource> Csprng<S> {
+    fn from_source(source: S) -> Csprng<S> {
+        Csprng {
+            source,
+            buf: Zeroizing::new([0u8; BUFFER_SIZE]),
+            pos: BUFFER_SIZE,
+        }
     }
 
     pub(crate) fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Error> {
@@ -250,13 +275,13 @@ impl Csprng {
             return Ok(());
         }
         if dest.len() >= BUFFER_SIZE {
-            return getrandom::fill(dest).map_err(Error::rng);
+            return self.source.fill(dest).map_err(Error::rng);
         }
 
         let mut written = 0;
         while written < dest.len() {
             if self.pos == BUFFER_SIZE {
-                getrandom::fill(self.buf.as_mut()).map_err(Error::rng)?;
+                self.source.fill(self.buf.as_mut()).map_err(Error::rng)?;
                 self.pos = 0;
             }
             let (next_pos, next_written) = copy_buffered_chunk(
