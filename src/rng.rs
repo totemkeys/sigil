@@ -40,18 +40,40 @@ pub(crate) fn rejection_threshold(bound: u64) -> u64 {
     threshold
 }
 
-/// Map an accepted `u64` draw into `0..bound`.
+/// Decide whether the `u64` draw `value` is accepted for `0..bound`, and if
+/// so return the index it maps to.
+///
+/// Draws strictly below `rejection_threshold(bound)` are rejected; accepted
+/// draws map to `value % bound`.
 #[cfg_attr(verus_only, verus_spec(ret =>
     requires
         bound >= 1,
-        bound <= usize::MAX as u64,
-        value >= 0x1_0000_0000_0000_0000int % (bound as int),
     ensures
-        ret < bound as usize,
-        ret as u64 == value % bound,
+        ret.is_some()
+            <==> value as int >= 0x1_0000_0000_0000_0000int % (bound as int),
+        ret matches Some(r)
+            ==> r < bound && r as u64 == value % (bound as u64),
 ))]
-pub(crate) fn map_accepted(value: u64, bound: u64) -> usize {
-    (value % bound) as usize
+pub(crate) fn accept_draw(value: u64, bound: usize) -> Option<usize> {
+    let bound = bound as u64;
+    let index = value % bound;
+    // The threshold is always below `bound`, so only draws below `bound` pay
+    // for the threshold division.
+    if value >= bound {
+        #[cfg(verus_only)]
+        proof! {
+            vstd::arithmetic::div_mod::lemma_mod_pos_bound(
+                0x1_0000_0000_0000_0000int,
+                bound as int,
+            );
+        }
+        return Some(index as usize);
+    }
+    if value >= rejection_threshold(bound) {
+        Some(index as usize)
+    } else {
+        None
+    }
 }
 
 #[cfg(verus_only)]
@@ -315,12 +337,10 @@ impl<S: ByteSource> Csprng<S> {
             return Ok(0);
         }
 
-        let bound = upper as u64;
-        let threshold = rejection_threshold(bound);
         loop {
             let value = self.next_u64()?;
-            if value >= threshold {
-                return Ok(map_accepted(value, bound));
+            if let Some(index) = accept_draw(value, upper) {
+                return Ok(index);
             }
         }
     }
@@ -384,14 +404,6 @@ mod tests {
             if bound.is_power_of_two() {
                 assert_eq!(threshold, 0);
             }
-            assert_eq!(
-                map_accepted(threshold, bound),
-                (threshold % bound) as usize,
-            );
-            assert_eq!(
-                map_accepted(u64::MAX, bound),
-                (u64::MAX % bound) as usize,
-            );
         }
 
         // Exhaustively verify uniform bucket counts on the reduced u8 domain
