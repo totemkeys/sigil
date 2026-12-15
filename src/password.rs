@@ -1048,6 +1048,24 @@ mod tests {
 
     #[test]
     fn exclude_ambiguous_and_cumulative_exclude_respected() {
+        const AMBIGUOUS_LITERAL: &str = "0O1lI|";
+
+        for ch in AMBIGUOUS_LITERAL.chars() {
+            let err = Password::builder()
+                .uppercase(false)
+                .lowercase(false)
+                .digits(false)
+                .custom_symbols(ch.to_string())
+                .exclude_ambiguous(true)
+                .build()
+                .unwrap_err();
+            assert_eq!(
+                err.kind(),
+                &ErrorKind::EmptyRequiredClass("symbols"),
+                "ambiguous char {ch:?} was not excluded",
+            );
+        }
+
         let policy = Password::builder()
             .length(40)
             .exclude_ambiguous(true)
@@ -1058,7 +1076,7 @@ mod tests {
         for _ in 0..50 {
             let pw = policy.generate().unwrap();
             let s = pw.expose();
-            for bad in AMBIGUOUS.chars().chain("abcXYZ".chars()) {
+            for bad in AMBIGUOUS_LITERAL.chars().chain("abcXYZ".chars()) {
                 assert!(
                     !s.contains(bad),
                     "unexpected excluded char {bad:?} in {s}",
