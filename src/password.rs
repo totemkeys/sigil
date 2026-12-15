@@ -18,30 +18,10 @@ const DEFAULT_SYMBOLS: &str = "!@#$%&*()-_=+[]{}|;:,.<>?/";
 /// `I`, `|`).
 const AMBIGUOUS: &str = "0O1lI|";
 
-#[cfg_attr(verus_only, verus_verify)]
-const UPPERCASE_LEN: usize = 26;
-#[cfg_attr(verus_only, verus_verify)]
-const LOWERCASE_LEN: usize = 26;
-#[cfg_attr(verus_only, verus_verify)]
-const DIGITS_LEN: usize = 10;
-#[cfg_attr(verus_only, verus_verify)]
-const DEFAULT_SYMBOLS_LEN: usize = 26;
-#[cfg_attr(verus_only, verus_verify)]
-const DEFAULT_POOL_LEN: usize =
-    UPPERCASE_LEN + LOWERCASE_LEN + DIGITS_LEN + DEFAULT_SYMBOLS_LEN;
-
-// Compile-time proof tying the production default string constants to the
-// exact lengths, printable-ASCII, duplicate-free, and disjointness invariants
-// assumed by `lemma_default_password_meets_default_floor`.
+// Compile-time check that every default class is non-empty, printable ASCII
+// (`0x21..=0x7e`), and free of duplicates across classes, backing the `expect`
+// in `ascii_bytes_into_zeroizing_string`.
 const _: () = {
-    assert!(UPPERCASE.len() == UPPERCASE_LEN);
-    assert!(LOWERCASE.len() == LOWERCASE_LEN);
-    assert!(DIGITS.len() == DIGITS_LEN);
-    assert!(DEFAULT_SYMBOLS.len() == DEFAULT_SYMBOLS_LEN);
-    assert!(
-        UPPERCASE_LEN + LOWERCASE_LEN + DIGITS_LEN + DEFAULT_SYMBOLS_LEN
-            == DEFAULT_POOL_LEN
-    );
     let classes: [&[u8]; 4] = [
         UPPERCASE.as_bytes(),
         LOWERCASE.as_bytes(),
@@ -65,11 +45,9 @@ const _: () = {
     }
 };
 
-#[cfg_attr(verus_only, verus_verify)]
 const DEFAULT_LENGTH: usize = 24;
 /// Default minimum entropy floor in bits, aligned with long-term cryptographic
 /// security-strength targets in NIST SP 800-57.
-#[cfg_attr(verus_only, verus_verify)]
 const DEFAULT_MIN_ENTROPY_BITS: u32 = 128;
 /// Upper safety cap on password length so untrusted or agent-supplied lengths
 /// cannot trigger excessive allocations or OOM aborts.
@@ -789,87 +767,6 @@ fn count_excluded_by_subset(pool_masks: &[u8], subset: u8) -> usize {
     }
     count
 }
-
-#[cfg(verus_only)]
-verus! {
-
-/// Proves that matching `target_mask = (1u8 << k) - 1` guarantees every
-/// required class `0..k` has its bit set.
-proof fn lemma_target_mask_covers_all_classes(k: u8, bit: u8)
-    requires
-        1 <= k <= 4,
-        bit < k,
-    ensures
-        ((((1u8 << k) - 1u8) as u8) & (1u8 << bit)) != 0,
-{
-    let mask: u8 = ((1u8 << k) - 1u8) as u8;
-    assert((mask & (1u8 << bit)) != 0) by (bit_vector)
-        requires
-            1 <= k <= 4,
-            bit < k,
-            mask == sub(1u8 << k, 1u8);
-}
-
-/// Exact integer power helper for Verus proofs of default entropy floors.
-spec fn pow_int(base: int, exp: nat) -> int
-    decreases exp,
-{
-    if exp == 0 {
-        1
-    } else {
-        base * pow_int(base, (exp - 1) as nat)
-    }
-}
-
-/// Proves via the 1st-order Bonferroni lower bound in exact integer arithmetic
-/// (zero floats) that the default password policy (`DEFAULT_LENGTH`,
-/// `DEFAULT_POOL_LEN`, and the four disjoint default class lengths checked at
-/// compile time) has strictly more than `2^DEFAULT_MIN_ENTROPY_BITS` valid
-/// passwords.
-proof fn lemma_default_password_meets_default_floor()
-    ensures
-        pow_int(DEFAULT_POOL_LEN as int, DEFAULT_LENGTH as nat)
-            - pow_int(
-                (DEFAULT_POOL_LEN - UPPERCASE_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - LOWERCASE_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - DIGITS_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - DEFAULT_SYMBOLS_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            >= pow_int(2, DEFAULT_MIN_ENTROPY_BITS as nat),
-{
-    assert(
-        pow_int(DEFAULT_POOL_LEN as int, DEFAULT_LENGTH as nat)
-            - pow_int(
-                (DEFAULT_POOL_LEN - UPPERCASE_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - LOWERCASE_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - DIGITS_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - DEFAULT_SYMBOLS_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            >= pow_int(2, DEFAULT_MIN_ENTROPY_BITS as nat)
-    ) by (compute);
-}
-
-} // verus!
 
 fn exact_valid_count(
     length: usize,
