@@ -1256,29 +1256,265 @@ mod tests {
         assert_eq!(count_excluded_by_subset(&[], 0b11), 0);
     }
 
+    fn enumerate_valid_passwords(
+        pool: &[u8],
+        classes: &[Vec<u8>],
+        len: usize,
+    ) -> Vec<String> {
+        let n = pool.len();
+        let total = n.pow(len as u32);
+        let mut valid = Vec::new();
+        for mut code in 0..total {
+            let mut buf = Vec::with_capacity(len);
+            for _ in 0..len {
+                buf.push(pool[code % n]);
+                code /= n;
+            }
+            if classes.iter().all(|c| buf.iter().any(|b| c.contains(b))) {
+                valid.push(String::from_utf8(buf).unwrap());
+            }
+        }
+        valid
+    }
+
     #[test]
-    fn entropy_matches_brute_force_for_disjoint_sets() {
-        // Class A: {'0', '1'} (size 2), Class B: {'!', '@', '#'} (size 3).
-        // Pool size = 5, length = 3.
-        // Valid strings: 5^3 - 3^3 - 2^3 = 125 - 27 - 8 = 90.
-        let mut builder = Password::builder();
-        builder
-            .length(3)
-            .uppercase(false)
-            .lowercase(false)
-            .digits(true)
-            .custom_symbols("!@#")
-            .exclude("23456789")
-            .require_each_class(true)
-            .minimum_entropy_bits(1);
+    fn entropy_and_uniformity_match_brute_force() {
+        use std::collections::HashMap;
 
-        let expected = 90.0f64.log2();
-        let actual = builder.entropy_bits().unwrap();
-        assert!((actual - expected).abs() < 1e-10, "{actual} vs {expected}");
+        struct PolicySpec {
+            upper: &'static str,
+            lower: &'static str,
+            digits: &'static str,
+            symbols: Option<&'static str>,
+        }
 
-        // Length == k == 2: exact count = 2! * 2 * 3 = 12.
-        let exact_k = builder.length(2).entropy_bits().unwrap();
-        assert!((exact_k - 12.0f64.log2()).abs() < 1e-10);
+        // Covers disjoint classes, length == k (exact-permutation path),
+        // partial overlap, subset overlap, and identical classes.
+        let specs = [
+            PolicySpec {
+                upper: "",
+                lower: "",
+                digits: "01",
+                symbols: Some("!@#"),
+            },
+            PolicySpec {
+                upper: "AB",
+                lower: "a",
+                digits: "01",
+                symbols: Some("!"),
+            },
+            PolicySpec {
+                upper: "AB",
+                lower: "a",
+                digits: "01",
+                symbols: Some("1!A"),
+            },
+            PolicySpec {
+                upper: "A",
+                lower: "",
+                digits: "012",
+                symbols: Some("0!"),
+            },
+            PolicySpec {
+                upper: "",
+                lower: "",
+                digits: "01",
+                symbols: Some("1!"),
+            },
+            PolicySpec {
+                upper: "ABC",
+                lower: "ab",
+                digits: "",
+                symbols: None,
+            },
+            PolicySpec {
+                upper: "A",
+                lower: "a",
+                digits: "0",
+                symbols: Some("!"),
+            },
+            PolicySpec {
+                upper: "AB",
+                lower: "ab",
+                digits: "01",
+                symbols: Some("!@"),
+            },
+            PolicySpec {
+                upper: "",
+                lower: "",
+                digits: "0123",
+                symbols: Some("0123"),
+            },
+            PolicySpec {
+                upper: "",
+                lower: "abc",
+                digits: "",
+                symbols: Some("abc#"),
+            },
+        ];
+
+        // Laurent-Massart tail bound for chi^2(df):
+        //   P(X >= df + 2*sqrt(df*t) + 2*t) <= exp(-t).
+        // With t = 19.0, exp(-19.0) <= 5.6e-9 per policy; across 18 sampled
+        // policies (valid.len() <= 100) the union bound is <= 1.1e-7 < 1e-6.
+        // With 100 draws per valid password, P(any valid password unseen)
+        // <= 656 * exp(-100) < 1e-40.
+        const SAMPLES_PER_VALID: usize = 100;
+        const MAX_SAMPLED_VALID: usize = 100;
+        const TAIL_T: f64 = 19.0;
+
+        let mut entropy_checked = 0usize;
+        let mut uniformity_checked = 0usize;
+
+        for spec in &specs {
+            for len in 1..=5usize {
+                let mut builder = Password::builder();
+                builder.length(len).minimum_entropy_bits(1);
+
+                let mut excluded = String::new();
+                for (all, keep, idx) in [
+                    (UPPERCASE, spec.upper, 0u8),
+                    (LOWERCASE, spec.lower, 1),
+                    (DIGITS, spec.digits, 2),
+                ] {
+                    if keep.is_empty() {
+                        match idx {
+                            0 => {
+                                builder.uppercase(false);
+                            }
+                            1 => {
+                                builder.lowercase(false);
+                            }
+                            _ => {
+                                builder.digits(false);
+                            }
+                        }
+                    } else {
+                        for c in all.chars() {
+                            if !keep.contains(c) {
+                                excluded.push(c);
+                            }
+                        }
+                    }
+                }
+                // Keep characters that also appear in `custom_symbols` so
+                // `exclude` does not strip them from the symbol class.
+                let sym_str = spec.symbols.unwrap_or("");
+                let excluded: String = excluded
+                    .chars()
+                    .filter(|c| !sym_str.contains(*c))
+                    .collect();
+                builder.exclude(&excluded);
+
+                let mut classes: Vec<Vec<u8>> = Vec::new();
+                for (all, keep) in [
+                    (UPPERCASE, spec.upper),
+                    (LOWERCASE, spec.lower),
+                    (DIGITS, spec.digits),
+                ] {
+                    if !keep.is_empty() {
+                        classes.push(
+                            all.bytes()
+                                .filter(|b| !excluded.as_bytes().contains(b))
+                                .collect(),
+                        );
+                    }
+                }
+                match spec.symbols {
+                    Some(s) => {
+                        builder.custom_symbols(s);
+                        classes.push(s.bytes().collect());
+                    }
+                    None => {
+                        builder.symbols(false);
+                    }
+                }
+
+                let mut pool: Vec<u8> = Vec::new();
+                for class in &classes {
+                    for &b in class {
+                        if !pool.contains(&b) {
+                            pool.push(b);
+                        }
+                    }
+                }
+
+                let valid = enumerate_valid_passwords(&pool, &classes, len);
+                match builder.build() {
+                    Ok(policy) => {
+                        assert!(valid.len() >= 2);
+                        let expected_bits = (valid.len() as f64).log2();
+                        assert!(
+                            (policy.entropy_bits() - expected_bits).abs()
+                                < 1e-9,
+                            "entropy {} vs {expected_bits} for len={len}",
+                            policy.entropy_bits(),
+                        );
+                        entropy_checked += 1;
+
+                        if valid.len() <= MAX_SAMPLED_VALID {
+                            let expected = SAMPLES_PER_VALID as f64;
+                            let total = valid.len() * SAMPLES_PER_VALID;
+                            let mut counts: HashMap<&str, usize> = valid
+                                .iter()
+                                .map(|s| (s.as_str(), 0))
+                                .collect();
+                            for _ in 0..total {
+                                let pw = policy.generate().unwrap();
+                                let entry = counts
+                                    .get_mut(pw.expose())
+                                    .unwrap_or_else(|| {
+                                        panic!(
+                                            "generated invalid password {:?}",
+                                            pw.expose(),
+                                        )
+                                    });
+                                *entry += 1;
+                            }
+                            assert!(counts.values().all(|&c| c > 0));
+                            let chi_sq: f64 = counts
+                                .values()
+                                .map(|&c| {
+                                    let d = c as f64 - expected;
+                                    (d * d) / expected
+                                })
+                                .sum();
+                            let df = (valid.len() - 1) as f64;
+                            let threshold =
+                                df + 2.0 * (df * TAIL_T).sqrt() + 2.0 * TAIL_T;
+                            assert!(
+                                chi_sq < threshold,
+                                "non-uniform sampling: chi_sq={chi_sq:.2} \
+                                 >= {threshold:.2} (df={df}, len={len})",
+                            );
+                            uniformity_checked += 1;
+                        }
+                    }
+                    Err(err) => match err.kind() {
+                        ErrorKind::LengthTooShort { .. } => {
+                            assert!(valid.is_empty());
+                        }
+                        ErrorKind::InsufficientEntropy {
+                            actual_bits, ..
+                        } => {
+                            assert_eq!(valid.len(), 1);
+                            assert_eq!(*actual_bits, 0);
+                        }
+                        ErrorKind::UnsatisfiablePolicy => {
+                            let p = (valid.len() as f64)
+                                / (pool.len() as f64).powi(len as i32);
+                            assert!(
+                                (1.0 - p).powi(MAX_REJECTION_TRIALS as i32)
+                                    > MAX_FAILURE_PROB,
+                            );
+                        }
+                        other => panic!("unexpected error: {other:?}"),
+                    },
+                }
+            }
+        }
+        assert!(entropy_checked >= 30);
+        assert!(uniformity_checked >= 15);
     }
 
     #[test]
