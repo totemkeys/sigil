@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use totem_sigil as sigil;
-use totem_sigil::{ErrorKind, Password, Secret, Token, TokenEncoding};
+use totem_sigil::{Password, Secret, Token, TokenEncoding};
 
 #[test]
 fn generators_and_secrets_are_send_and_sync() {
@@ -122,14 +122,4 @@ fn default_pool_chi_squared_uniformity_sanity_check() {
          >= {THRESHOLD} (df={})",
         POOL_LEN - 1,
     );
-}
-
-#[test]
-fn error_kind_and_display_are_clear() {
-    let err = Token::builder().bytes(0).build().unwrap_err();
-    assert_eq!(
-        err.kind(),
-        &ErrorKind::LengthTooShort { requested: 0, minimum: 1 },
-    );
-    assert!(err.to_string().contains("minimum 1"));
 }

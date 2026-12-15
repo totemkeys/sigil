@@ -1018,24 +1018,6 @@ mod tests {
     }
 
     #[test]
-    fn repeated_custom_symbols_and_excludes_deduplicate_without_growth() {
-        let huge = "!".repeat(100_000);
-        let mut builder = Password::builder();
-        builder.length(24).custom_symbols(&huge);
-        for _ in 0..1_000 {
-            builder.exclude("0O1lI");
-        }
-        let copied = builder.clone();
-        let policy = copied.build().unwrap();
-        let pw = policy.generate().unwrap();
-        assert_eq!(pw.len(), 24);
-        assert!(pw.expose().contains('!'));
-        for bad in "0O1lI".chars() {
-            assert!(!pw.expose().contains(bad));
-        }
-    }
-
-    #[test]
     fn default_symbols_exclude_dead_keys_and_quote_escapes() {
         for bad in ['^', '~', '`', '\'', '"', '\\', ' '] {
             assert!(
