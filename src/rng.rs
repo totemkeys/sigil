@@ -183,32 +183,6 @@ proof fn lemma_rejection_sampling_inverse(bound: u64, v: int)
             accepted_value(bound, r, k) == threshold + k * b + offset;
 }
 
-/// Proves that any power-of-two bound (`2^k`, `k <= 63`) has threshold `0`,
-/// requiring zero rejections.
-proof fn lemma_power_of_two_zero_threshold(bound: u64)
-    requires
-        bound >= 1,
-        (bound & ((bound - 1) as u64)) == 0,
-    ensures
-        0x1_0000_0000_0000_0000int % (bound as int) == 0,
-{
-    if bound == 1 {
-        return;
-    }
-    let two64: int = 0x1_0000_0000_0000_0000int;
-    let b_minus_1: u64 = (bound - 1) as u64;
-    let neg: u64 = ((u64::MAX - bound) + 1) as u64;
-    assert(neg % bound == 0) by (bit_vector)
-        requires
-            bound >= 2,
-            b_minus_1 == sub(bound, 1),
-            (bound & b_minus_1) == 0,
-            neg == add(sub(0xffff_ffff_ffff_ffffu64, bound), 1);
-    let b: int = bound as int;
-    assert((neg as int) == two64 - b);
-    vstd::arithmetic::div_mod::lemma_mod_sub_multiples_vanish(two64, b);
-}
-
 } // verus!
 
 /// Copy as many buffered RNG bytes as available from `src[pos..]` into
