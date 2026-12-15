@@ -1168,7 +1168,8 @@ mod tests {
         }
 
         // Covers disjoint classes, length == k (exact-permutation path),
-        // partial overlap, subset overlap, and identical classes.
+        // partial overlap, subset overlap, identical classes, and a repeated
+        // symbol in `custom_symbols`.
         let specs = [
             PolicySpec {
                 upper: "",
@@ -1230,14 +1231,20 @@ mod tests {
                 digits: "",
                 symbols: Some("abc#"),
             },
+            PolicySpec {
+                upper: "",
+                lower: "",
+                digits: "01",
+                symbols: Some("!!@"),
+            },
         ];
 
         // Laurent-Massart tail bound for chi^2(df):
         //   P(X >= df + 2*sqrt(df*t) + 2*t) <= exp(-t).
-        // With t = 19.0, exp(-19.0) <= 5.6e-9 per policy; across 18 sampled
-        // policies (valid.len() <= 100) the union bound is <= 1.1e-7 < 1e-6.
+        // With t = 19.0, exp(-19.0) <= 5.6e-9 per policy; across 20 sampled
+        // policies (valid.len() <= 100) the union bound is <= 1.2e-7 < 1e-6.
         // With 100 draws per valid password, P(any valid password unseen)
-        // <= 656 * exp(-100) < 1e-40.
+        // <= 712 * exp(-100) < 1e-40.
         const SAMPLES_PER_VALID: usize = 100;
         const MAX_SAMPLED_VALID: usize = 100;
         const TAIL_T: f64 = 19.0;
