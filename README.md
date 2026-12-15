@@ -27,7 +27,7 @@ vault.store(pw.expose());           // you have to ask for the real value
 
 ```toml
 [dependencies]
-totem-sigil = "0.1"
+totem-sigil = "0.2"
 ```
 
 Requires Rust 1.85 or newer. There are three runtime dependencies
@@ -161,7 +161,7 @@ describes exactly what is and isn't proven.
   enclave facing a hostile neighbor. The code avoids branches and lookup
   tables that depend on secret values, but portable Rust can't guarantee
   timing at the machine-code level.
-* **You want a command-line tool.** 0.1 is a library only.
+* **You want a command-line tool.** 0.2 is a library only.
 
 ## Development
 

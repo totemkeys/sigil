@@ -1,4 +1,50 @@
-0.1.0 (unreleased)
+0.2.0 (2026-12-15)
+==================
+A hardening release. The public API and the format of generated passwords and
+tokens are unchanged. It closes gaps between what the tests and proofs guarded
+and what the documentation claimed.
+
+Sampling:
+
+* The accept-or-reject decision of the rejection sampler is now a
+  Verus-verified function. It used to sit in an unverified loop, where
+  removing the comparison passed both the tests and the proofs.
+* The rejection threshold is computed inside that function on every draw, so
+  the only branch on a draw is the accept-or-reject decision itself.
+
+Proofs:
+
+* Removed five lemmas that guarded nothing: three were never invoked, and two
+  were arithmetic on constants that `Password::new()` and `Token::new()`
+  already check.
+
+Tests:
+
+* The random number generator can be driven by a scripted byte source in
+  tests, which pins exact draws, the shuffle permutation, and the buffer
+  refill boundary.
+* New tests cover the randomness of every token position, the exact password
+  count and failure-budget boundaries, and entropy and uniform sampling
+  against brute-force enumeration of small policies.
+* The chi-squared uniformity test now has the power to detect an index
+  computed from a single byte.
+
+Documentation:
+
+* Corrected claims about what the proofs cover: the rejection threshold, the
+  accept-or-reject decision and the mapping of accepted draws are verified;
+  the loop that draws from the operating system is not.
+* `{:?}` on a `Secret` prints `Secret([REDACTED])`, and `TokenEncoding::Hex`
+  is lowercase hexadecimal rather than the RFC 4648 Base16 alphabet.
+* Rewrote the README for readability.
+
+Packaging:
+
+* Anchored the `include` patterns to the crate root, so files of the same
+  name in other directories are no longer published with the crate.
+
+
+0.1.0 (2026-12-13)
 ==================
 Initial release of `totem-sigil`, a cryptographically strong password and token
 generator built for Totem and AI agents.
