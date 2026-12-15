@@ -466,4 +466,42 @@ mod tests {
             &ErrorKind::PrefixTooLong { requested: 65_536, maximum: 12 },
         );
     }
+
+    #[test]
+    fn every_token_position_takes_many_distinct_values() {
+        // Cover both the buffered RNG path (< 256 bytes) and the direct path
+        // (>= 256 bytes). Each hex position has 16 equally likely digits;
+        // across 64 draws, P(< 8 distinct) <= C(16, 7) * (7/16)^64 < 1.3e-19,
+        // so the union bound across all 64 + 512 = 576 positions is < 8e-17.
+        const SAMPLES: usize = 64;
+        const MIN_DISTINCT: usize = 8;
+
+        for byte_len in [32usize, 256] {
+            let policy = Token::builder()
+                .bytes(byte_len)
+                .encoding(TokenEncoding::Hex)
+                .build()
+                .unwrap();
+            let hex_len = byte_len * 2;
+            let mut seen = vec![[false; 128]; hex_len];
+
+            for _ in 0..SAMPLES {
+                let tok = policy.generate().unwrap();
+                let bytes = tok.expose_bytes();
+                assert_eq!(bytes.len(), hex_len);
+                for (pos, &b) in bytes.iter().enumerate() {
+                    seen[pos][usize::from(b)] = true;
+                }
+            }
+
+            for (pos, table) in seen.iter().enumerate() {
+                let distinct = table.iter().filter(|&&hit| hit).count();
+                assert!(
+                    distinct >= MIN_DISTINCT,
+                    "byte_len={byte_len} pos={pos} only saw {distinct} \
+                     distinct hex chars across {SAMPLES} tokens",
+                );
+            }
+        }
+    }
 }
