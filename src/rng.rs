@@ -57,18 +57,6 @@ pub(crate) fn rejection_threshold(bound: u64) -> u64 {
 pub(crate) fn accept_draw(value: u64, bound: usize) -> Option<usize> {
     let bound = bound as u64;
     let index = value % bound;
-    // The threshold is always below `bound`, so only draws below `bound` pay
-    // for the threshold division.
-    if value >= bound {
-        #[cfg(verus_only)]
-        proof! {
-            vstd::arithmetic::div_mod::lemma_mod_pos_bound(
-                0x1_0000_0000_0000_0000int,
-                bound as int,
-            );
-        }
-        return Some(index as usize);
-    }
     if value >= rejection_threshold(bound) {
         Some(index as usize)
     } else {
