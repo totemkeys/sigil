@@ -121,9 +121,9 @@ rejects policies that would almost never succeed.
 
 Everything the crate generates is returned as a `Secret`:
 
-* **Redacted when printed.** `{}` and `{:?}` both print `[REDACTED]`, so a
-  stray `println!`, panic message or agent transcript can't reveal it. Call
-  `.expose()` to get the real value.
+* **Redacted when printed.** `{}` prints `[REDACTED]` and `{:?}` prints
+  `Secret([REDACTED])`, so a stray `println!`, panic message or agent
+  transcript can't reveal it. Call `.expose()` to get the real value.
 * **Wiped on drop.** The memory is overwritten with zeros (`zeroize`) when the
   `Secret` goes out of scope.
 * **Compared in constant time.** `==` uses `subtle`, so the time a comparison
@@ -140,15 +140,14 @@ formally verified with [Verus](https://verus-lang.github.io/verus/guide/),
 which checks mathematical claims about the actual production functions. The
 proofs establish that:
 
-* the rejection sampler gives every outcome exactly the same number of
-  chances,
+* the rejection threshold, the accept-or-reject decision, and the mapping of
+  accepted draws give every outcome the same number of chances,
 * the big-integer math used to enforce the 128-bit limit is exact,
-* the default password and token settings meet that limit,
 * the Base64Url, Hex and Base32 encoders never panic, stay within their
   alphabets, and never map two different inputs to the same output.
 
-The proofs don't cover the operating system's random number generator,
-compiler behavior, or timing at the hardware level. The
+The proofs don't cover the operating system's random number generator, the loop
+that draws from it, compiler behavior, or timing at the hardware level. The
 [FAQ](https://github.com/totemkeys/sigil/blob/main/FAQ.md#what-does-verus-verify--and-what-doesnt-it-verify)
 describes exactly what is and isn't proven.
 

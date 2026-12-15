@@ -100,25 +100,6 @@ proof fn lemma_limbs_val_push(s: Seq<u64>, x: u64)
     assert(sp.last() == x);
 }
 
-proof fn lemma_limbs_val_extend_zeros(s: Seq<u64>, n: nat)
-    requires
-        n >= s.len(),
-    ensures
-        limbs_val(s + Seq::new((n - s.len()) as nat, |_i: int| 0u64))
-            == limbs_val(s),
-    decreases n - s.len(),
-{
-    if n == s.len() {
-        assert(s + Seq::new(0, |_i: int| 0u64) =~= s);
-    } else {
-        let prev = s + Seq::new(((n - 1) - s.len()) as nat, |_i: int| 0u64);
-        let full = s + Seq::new((n - s.len()) as nat, |_i: int| 0u64);
-        assert(full =~= prev.push(0u64));
-        lemma_limbs_val_extend_zeros(s, (n - 1) as nat);
-        lemma_limbs_val_push(prev, 0u64);
-    }
-}
-
 proof fn lemma_limbs_val_zero_iff_empty(s: Seq<u64>)
     requires
         is_normalized(s),

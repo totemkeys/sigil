@@ -28,11 +28,10 @@ Highlights:
 * Leak-resistant `Secret` wrapper with redacted `Display`/`Debug`, automatic
   memory zeroization on drop (`zeroize`), and constant-time equal-length
   comparison (`subtle`).
-* Best-effort branchless RFC 4648 encoders (`Base64Url`, `Hex`, `Base32`) and
-  selection/swap primitives.
-* 135 Verus-verified functions and lemmas covering rejection sampling,
-  big-integer arithmetic, branchless selection/swaps, class masks, default
-  entropy bounds, and RFC 4648 encoders in the unpublished `verify/` harness
-  (zero `vstd` dependency in the published crate).
+* Best-effort branchless encoders (RFC 4648 `Base64Url` and `Base32`, plus
+  lowercase hexadecimal `Hex`) and selection/swap primitives.
+* Verus proofs covering rejection sampling, big-integer arithmetic, branchless
+  selection/swaps, class masks, and token encoders in the unpublished `verify/`
+  harness (zero `vstd` dependency in the published crate).
 * `#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`, MSRV 1.85, and only
   three runtime dependencies (`getrandom`, `zeroize`, `subtle`).

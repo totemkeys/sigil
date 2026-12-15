@@ -18,30 +18,10 @@ const DEFAULT_SYMBOLS: &str = "!@#$%&*()-_=+[]{}|;:,.<>?/";
 /// `I`, `|`).
 const AMBIGUOUS: &str = "0O1lI|";
 
-#[cfg_attr(verus_only, verus_verify)]
-const UPPERCASE_LEN: usize = 26;
-#[cfg_attr(verus_only, verus_verify)]
-const LOWERCASE_LEN: usize = 26;
-#[cfg_attr(verus_only, verus_verify)]
-const DIGITS_LEN: usize = 10;
-#[cfg_attr(verus_only, verus_verify)]
-const DEFAULT_SYMBOLS_LEN: usize = 26;
-#[cfg_attr(verus_only, verus_verify)]
-const DEFAULT_POOL_LEN: usize =
-    UPPERCASE_LEN + LOWERCASE_LEN + DIGITS_LEN + DEFAULT_SYMBOLS_LEN;
-
-// Compile-time proof tying the production default string constants to the
-// exact lengths, printable-ASCII, duplicate-free, and disjointness invariants
-// assumed by `lemma_default_password_meets_default_floor`.
+// Compile-time check that every default class is non-empty, printable ASCII
+// (`0x21..=0x7e`), and free of duplicates across classes, backing the `expect`
+// in `ascii_bytes_into_zeroizing_string`.
 const _: () = {
-    assert!(UPPERCASE.len() == UPPERCASE_LEN);
-    assert!(LOWERCASE.len() == LOWERCASE_LEN);
-    assert!(DIGITS.len() == DIGITS_LEN);
-    assert!(DEFAULT_SYMBOLS.len() == DEFAULT_SYMBOLS_LEN);
-    assert!(
-        UPPERCASE_LEN + LOWERCASE_LEN + DIGITS_LEN + DEFAULT_SYMBOLS_LEN
-            == DEFAULT_POOL_LEN
-    );
     let classes: [&[u8]; 4] = [
         UPPERCASE.as_bytes(),
         LOWERCASE.as_bytes(),
@@ -65,11 +45,9 @@ const _: () = {
     }
 };
 
-#[cfg_attr(verus_only, verus_verify)]
 const DEFAULT_LENGTH: usize = 24;
 /// Default minimum entropy floor in bits, aligned with long-term cryptographic
 /// security-strength targets in NIST SP 800-57.
-#[cfg_attr(verus_only, verus_verify)]
 const DEFAULT_MIN_ENTROPY_BITS: u32 = 128;
 /// Upper safety cap on password length so untrusted or agent-supplied lengths
 /// cannot trigger excessive allocations or OOM aborts.
@@ -790,87 +768,6 @@ fn count_excluded_by_subset(pool_masks: &[u8], subset: u8) -> usize {
     count
 }
 
-#[cfg(verus_only)]
-verus! {
-
-/// Proves that matching `target_mask = (1u8 << k) - 1` guarantees every
-/// required class `0..k` has its bit set.
-proof fn lemma_target_mask_covers_all_classes(k: u8, bit: u8)
-    requires
-        1 <= k <= 4,
-        bit < k,
-    ensures
-        ((((1u8 << k) - 1u8) as u8) & (1u8 << bit)) != 0,
-{
-    let mask: u8 = ((1u8 << k) - 1u8) as u8;
-    assert((mask & (1u8 << bit)) != 0) by (bit_vector)
-        requires
-            1 <= k <= 4,
-            bit < k,
-            mask == sub(1u8 << k, 1u8);
-}
-
-/// Exact integer power helper for Verus proofs of default entropy floors.
-spec fn pow_int(base: int, exp: nat) -> int
-    decreases exp,
-{
-    if exp == 0 {
-        1
-    } else {
-        base * pow_int(base, (exp - 1) as nat)
-    }
-}
-
-/// Proves via the 1st-order Bonferroni lower bound in exact integer arithmetic
-/// (zero floats) that the default password policy (`DEFAULT_LENGTH`,
-/// `DEFAULT_POOL_LEN`, and the four disjoint default class lengths checked at
-/// compile time) has strictly more than `2^DEFAULT_MIN_ENTROPY_BITS` valid
-/// passwords.
-proof fn lemma_default_password_meets_default_floor()
-    ensures
-        pow_int(DEFAULT_POOL_LEN as int, DEFAULT_LENGTH as nat)
-            - pow_int(
-                (DEFAULT_POOL_LEN - UPPERCASE_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - LOWERCASE_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - DIGITS_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - DEFAULT_SYMBOLS_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            >= pow_int(2, DEFAULT_MIN_ENTROPY_BITS as nat),
-{
-    assert(
-        pow_int(DEFAULT_POOL_LEN as int, DEFAULT_LENGTH as nat)
-            - pow_int(
-                (DEFAULT_POOL_LEN - UPPERCASE_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - LOWERCASE_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - DIGITS_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            - pow_int(
-                (DEFAULT_POOL_LEN - DEFAULT_SYMBOLS_LEN) as int,
-                DEFAULT_LENGTH as nat,
-            )
-            >= pow_int(2, DEFAULT_MIN_ENTROPY_BITS as nat)
-    ) by (compute);
-}
-
-} // verus!
-
 fn exact_valid_count(
     length: usize,
     pool_len: usize,
@@ -1018,24 +915,6 @@ mod tests {
     }
 
     #[test]
-    fn repeated_custom_symbols_and_excludes_deduplicate_without_growth() {
-        let huge = "!".repeat(100_000);
-        let mut builder = Password::builder();
-        builder.length(24).custom_symbols(&huge);
-        for _ in 0..1_000 {
-            builder.exclude("0O1lI");
-        }
-        let copied = builder.clone();
-        let policy = copied.build().unwrap();
-        let pw = policy.generate().unwrap();
-        assert_eq!(pw.len(), 24);
-        assert!(pw.expose().contains('!'));
-        for bad in "0O1lI".chars() {
-            assert!(!pw.expose().contains(bad));
-        }
-    }
-
-    #[test]
     fn default_symbols_exclude_dead_keys_and_quote_escapes() {
         for bad in ['^', '~', '`', '\'', '"', '\\', ' '] {
             assert!(
@@ -1048,6 +927,24 @@ mod tests {
 
     #[test]
     fn exclude_ambiguous_and_cumulative_exclude_respected() {
+        const AMBIGUOUS_LITERAL: &str = "0O1lI|";
+
+        for ch in AMBIGUOUS_LITERAL.chars() {
+            let err = Password::builder()
+                .uppercase(false)
+                .lowercase(false)
+                .digits(false)
+                .custom_symbols(ch.to_string())
+                .exclude_ambiguous(true)
+                .build()
+                .unwrap_err();
+            assert_eq!(
+                err.kind(),
+                &ErrorKind::EmptyRequiredClass("symbols"),
+                "ambiguous char {ch:?} was not excluded",
+            );
+        }
+
         let policy = Password::builder()
             .length(40)
             .exclude_ambiguous(true)
@@ -1058,7 +955,7 @@ mod tests {
         for _ in 0..50 {
             let pw = policy.generate().unwrap();
             let s = pw.expose();
-            for bad in AMBIGUOUS.chars().chain("abcXYZ".chars()) {
+            for bad in AMBIGUOUS_LITERAL.chars().chain("abcXYZ".chars()) {
                 assert!(
                     !s.contains(bad),
                     "unexpected excluded char {bad:?} in {s}",
@@ -1087,6 +984,24 @@ mod tests {
                         || c == '@',
                 );
             }
+        }
+    }
+
+    #[test]
+    fn custom_symbols_enables_symbols_class() {
+        let policy = Password::builder()
+            .length(24)
+            .symbols(false)
+            .custom_symbols("!@")
+            .build()
+            .unwrap();
+        for _ in 0..20 {
+            let pw = policy.generate().unwrap();
+            let s = pw.expose();
+            assert!(
+                s.chars().any(|c| c == '!' || c == '@'),
+                "expected custom symbol in {s}",
+            );
         }
     }
 
@@ -1185,6 +1100,31 @@ mod tests {
     }
 
     #[test]
+    fn exact_length_equals_classes_entropy_floor_is_exact() {
+        // Default 4 disjoint classes at length 4 have exactly
+        // 4! * 26 * 26 * 10 * 26 = 4,218,240 valid passwords (~22.008 bits).
+        assert!(
+            Password::builder()
+                .length(4)
+                .minimum_entropy_bits(22)
+                .build()
+                .is_ok()
+        );
+        let err = Password::builder()
+            .length(4)
+            .minimum_entropy_bits(23)
+            .build()
+            .unwrap_err();
+        assert_eq!(
+            err.kind(),
+            &ErrorKind::InsufficientEntropy {
+                actual_bits: 22,
+                minimum_bits: 23,
+            },
+        );
+    }
+
+    #[test]
     fn count_excluded_by_subset_handles_disjoint_and_overlapping_masks() {
         // Masks: class 0 only, class 1 only, both classes (0|1), neither (0).
         let masks = [0b01, 0b10, 0b11, 0b00];
@@ -1195,29 +1135,272 @@ mod tests {
         assert_eq!(count_excluded_by_subset(&[], 0b11), 0);
     }
 
+    fn enumerate_valid_passwords(
+        pool: &[u8],
+        classes: &[Vec<u8>],
+        len: usize,
+    ) -> Vec<String> {
+        let n = pool.len();
+        let total = n.pow(len as u32);
+        let mut valid = Vec::new();
+        for mut code in 0..total {
+            let mut buf = Vec::with_capacity(len);
+            for _ in 0..len {
+                buf.push(pool[code % n]);
+                code /= n;
+            }
+            if classes.iter().all(|c| buf.iter().any(|b| c.contains(b))) {
+                valid.push(String::from_utf8(buf).unwrap());
+            }
+        }
+        valid
+    }
+
     #[test]
-    fn entropy_matches_brute_force_for_disjoint_sets() {
-        // Class A: {'0', '1'} (size 2), Class B: {'!', '@', '#'} (size 3).
-        // Pool size = 5, length = 3.
-        // Valid strings: 5^3 - 3^3 - 2^3 = 125 - 27 - 8 = 90.
-        let mut builder = Password::builder();
-        builder
-            .length(3)
-            .uppercase(false)
-            .lowercase(false)
-            .digits(true)
-            .custom_symbols("!@#")
-            .exclude("23456789")
-            .require_each_class(true)
-            .minimum_entropy_bits(1);
+    fn entropy_and_uniformity_match_brute_force() {
+        use std::collections::HashMap;
 
-        let expected = 90.0f64.log2();
-        let actual = builder.entropy_bits().unwrap();
-        assert!((actual - expected).abs() < 1e-10, "{actual} vs {expected}");
+        struct PolicySpec {
+            upper: &'static str,
+            lower: &'static str,
+            digits: &'static str,
+            symbols: Option<&'static str>,
+        }
 
-        // Length == k == 2: exact count = 2! * 2 * 3 = 12.
-        let exact_k = builder.length(2).entropy_bits().unwrap();
-        assert!((exact_k - 12.0f64.log2()).abs() < 1e-10);
+        // Covers disjoint classes, length == k (exact-permutation path),
+        // partial overlap, subset overlap, identical classes, and a repeated
+        // symbol in `custom_symbols`.
+        let specs = [
+            PolicySpec {
+                upper: "",
+                lower: "",
+                digits: "01",
+                symbols: Some("!@#"),
+            },
+            PolicySpec {
+                upper: "AB",
+                lower: "a",
+                digits: "01",
+                symbols: Some("!"),
+            },
+            PolicySpec {
+                upper: "AB",
+                lower: "a",
+                digits: "01",
+                symbols: Some("1!A"),
+            },
+            PolicySpec {
+                upper: "A",
+                lower: "",
+                digits: "012",
+                symbols: Some("0!"),
+            },
+            PolicySpec {
+                upper: "",
+                lower: "",
+                digits: "01",
+                symbols: Some("1!"),
+            },
+            PolicySpec {
+                upper: "ABC",
+                lower: "ab",
+                digits: "",
+                symbols: None,
+            },
+            PolicySpec {
+                upper: "A",
+                lower: "a",
+                digits: "0",
+                symbols: Some("!"),
+            },
+            PolicySpec {
+                upper: "AB",
+                lower: "ab",
+                digits: "01",
+                symbols: Some("!@"),
+            },
+            PolicySpec {
+                upper: "",
+                lower: "",
+                digits: "0123",
+                symbols: Some("0123"),
+            },
+            PolicySpec {
+                upper: "",
+                lower: "abc",
+                digits: "",
+                symbols: Some("abc#"),
+            },
+            PolicySpec {
+                upper: "",
+                lower: "",
+                digits: "01",
+                symbols: Some("!!@"),
+            },
+        ];
+
+        // Laurent-Massart tail bound for chi^2(df):
+        //   P(X >= df + 2*sqrt(df*t) + 2*t) <= exp(-t).
+        // With t = 19.0, exp(-19.0) <= 5.6e-9 per policy; across 20 sampled
+        // policies (valid.len() <= 100) the union bound is <= 1.2e-7 < 1e-6.
+        // With 100 draws per valid password, P(any valid password unseen)
+        // <= 712 * exp(-100) < 1e-40.
+        const SAMPLES_PER_VALID: usize = 100;
+        const MAX_SAMPLED_VALID: usize = 100;
+        const TAIL_T: f64 = 19.0;
+
+        let mut entropy_checked = 0usize;
+        let mut uniformity_checked = 0usize;
+
+        for spec in &specs {
+            for len in 1..=5usize {
+                let mut builder = Password::builder();
+                builder.length(len).minimum_entropy_bits(1);
+
+                let mut excluded = String::new();
+                for (all, keep, idx) in [
+                    (UPPERCASE, spec.upper, 0u8),
+                    (LOWERCASE, spec.lower, 1),
+                    (DIGITS, spec.digits, 2),
+                ] {
+                    if keep.is_empty() {
+                        match idx {
+                            0 => {
+                                builder.uppercase(false);
+                            }
+                            1 => {
+                                builder.lowercase(false);
+                            }
+                            _ => {
+                                builder.digits(false);
+                            }
+                        }
+                    } else {
+                        for c in all.chars() {
+                            if !keep.contains(c) {
+                                excluded.push(c);
+                            }
+                        }
+                    }
+                }
+                // Keep characters that also appear in `custom_symbols` so
+                // `exclude` does not strip them from the symbol class.
+                let sym_str = spec.symbols.unwrap_or("");
+                let excluded: String = excluded
+                    .chars()
+                    .filter(|c| !sym_str.contains(*c))
+                    .collect();
+                builder.exclude(&excluded);
+
+                let mut classes: Vec<Vec<u8>> = Vec::new();
+                for (all, keep) in [
+                    (UPPERCASE, spec.upper),
+                    (LOWERCASE, spec.lower),
+                    (DIGITS, spec.digits),
+                ] {
+                    if !keep.is_empty() {
+                        classes.push(
+                            all.bytes()
+                                .filter(|b| !excluded.as_bytes().contains(b))
+                                .collect(),
+                        );
+                    }
+                }
+                match spec.symbols {
+                    Some(s) => {
+                        builder.custom_symbols(s);
+                        classes.push(s.bytes().collect());
+                    }
+                    None => {
+                        builder.symbols(false);
+                    }
+                }
+
+                let mut pool: Vec<u8> = Vec::new();
+                for class in &classes {
+                    for &b in class {
+                        if !pool.contains(&b) {
+                            pool.push(b);
+                        }
+                    }
+                }
+
+                let valid = enumerate_valid_passwords(&pool, &classes, len);
+                match builder.build() {
+                    Ok(policy) => {
+                        assert!(valid.len() >= 2);
+                        let expected_bits = (valid.len() as f64).log2();
+                        assert!(
+                            (policy.entropy_bits() - expected_bits).abs()
+                                < 1e-9,
+                            "entropy {} vs {expected_bits} for len={len}",
+                            policy.entropy_bits(),
+                        );
+                        entropy_checked += 1;
+
+                        if valid.len() <= MAX_SAMPLED_VALID {
+                            let expected = SAMPLES_PER_VALID as f64;
+                            let total = valid.len() * SAMPLES_PER_VALID;
+                            let mut counts: HashMap<&str, usize> = valid
+                                .iter()
+                                .map(|s| (s.as_str(), 0))
+                                .collect();
+                            for _ in 0..total {
+                                let pw = policy.generate().unwrap();
+                                let entry = counts
+                                    .get_mut(pw.expose())
+                                    .unwrap_or_else(|| {
+                                        panic!(
+                                            "generated invalid password {:?}",
+                                            pw.expose(),
+                                        )
+                                    });
+                                *entry += 1;
+                            }
+                            assert!(counts.values().all(|&c| c > 0));
+                            let chi_sq: f64 = counts
+                                .values()
+                                .map(|&c| {
+                                    let d = c as f64 - expected;
+                                    (d * d) / expected
+                                })
+                                .sum();
+                            let df = (valid.len() - 1) as f64;
+                            let threshold =
+                                df + 2.0 * (df * TAIL_T).sqrt() + 2.0 * TAIL_T;
+                            assert!(
+                                chi_sq < threshold,
+                                "non-uniform sampling: chi_sq={chi_sq:.2} \
+                                 >= {threshold:.2} (df={df}, len={len})",
+                            );
+                            uniformity_checked += 1;
+                        }
+                    }
+                    Err(err) => match err.kind() {
+                        ErrorKind::LengthTooShort { .. } => {
+                            assert!(valid.is_empty());
+                        }
+                        ErrorKind::InsufficientEntropy {
+                            actual_bits, ..
+                        } => {
+                            assert_eq!(valid.len(), 1);
+                            assert_eq!(*actual_bits, 0);
+                        }
+                        ErrorKind::UnsatisfiablePolicy => {
+                            let p = (valid.len() as f64)
+                                / (pool.len() as f64).powi(len as i32);
+                            assert!(
+                                (1.0 - p).powi(MAX_REJECTION_TRIALS as i32)
+                                    > MAX_FAILURE_PROB,
+                            );
+                        }
+                        other => panic!("unexpected error: {other:?}"),
+                    },
+                }
+            }
+        }
+        assert!(entropy_checked >= 30);
+        assert!(uniformity_checked >= 15);
     }
 
     #[test]
@@ -1476,7 +1659,7 @@ mod tests {
     fn rejects_unsatisfiable_low_probability_policy_up_front() {
         // Length = 5, 4 disjoint printable-ASCII classes of sizes 1, 1, 1, and
         // 32 (pool = 35). Hitting all three 1-char classes in 5 draws from 35
-        // has P(valid) ≈ 1.4e-3, failing the (1 - p)^4096 <= 1e-9 check.
+        // has P(valid) ≈ 1.28e-3, failing the (1 - p)^4096 <= 1e-9 check.
         let all_ascii_symbols: String = (0x21u8..=0x7eu8)
             .map(char::from)
             .filter(|c| !c.is_ascii_alphanumeric())
@@ -1491,5 +1674,38 @@ mod tests {
             .build()
             .unwrap_err();
         assert_eq!(err.kind(), &ErrorKind::UnsatisfiablePolicy);
+    }
+
+    #[test]
+    fn failure_budget_boundary_rejects_len_7_and_accepts_len_8() {
+        // Same 35-char pool (class sizes 1, 1, 1, 32). The rejection budget
+        // (1 - p)^4096 <= 1e-9 requires p >= 0.005047:
+        // - length 7: p ≈ 0.00412 => (1 - p)^4096 ≈ 4.60e-8 > 1e-9 (reject)
+        // - length 8: p ≈ 0.00631 => (1 - p)^4096 ≈ 5.51e-12 <= 1e-9 (accept)
+        let all_ascii_symbols: String = (0x21u8..=0x7eu8)
+            .map(char::from)
+            .filter(|c| !c.is_ascii_alphanumeric())
+            .collect();
+        let excluded =
+            "BCDEFGHIJKLMNOPQRSTUVWXYZbcdefghijklmnopqrstuvwxyz123456789";
+
+        let err = Password::builder()
+            .length(7)
+            .exclude(excluded)
+            .custom_symbols(&all_ascii_symbols)
+            .minimum_entropy_bits(1)
+            .build()
+            .unwrap_err();
+        assert_eq!(err.kind(), &ErrorKind::UnsatisfiablePolicy);
+
+        assert!(
+            Password::builder()
+                .length(8)
+                .exclude(excluded)
+                .custom_symbols(&all_ascii_symbols)
+                .minimum_entropy_bits(1)
+                .build()
+                .is_ok()
+        );
     }
 }

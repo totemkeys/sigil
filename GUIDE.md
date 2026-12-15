@@ -175,7 +175,7 @@ fn main() -> Result<(), totem_sigil::Error> {
 ```
 
 * **Encodings**: `TokenEncoding::Base64Url` (default, unpadded RFC 4648
-  URL-safe Base64), `TokenEncoding::Hex` (lowercase RFC 4648 hex), and
+  URL-safe Base64), `TokenEncoding::Hex` (lowercase hexadecimal), and
   `TokenEncoding::Base32` (unpadded uppercase RFC 4648 Base32).
 * **Prefixes**: Up to `12` bytes of `[A-Za-z0-9_-]`. Passing `""` clears a
   previously set prefix. Prefixes do not add entropy; `entropy_bits()` reports

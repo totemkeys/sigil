@@ -40,18 +40,28 @@ pub(crate) fn rejection_threshold(bound: u64) -> u64 {
     threshold
 }
 
-/// Map an accepted `u64` draw into `0..bound`.
+/// Decide whether the `u64` draw `value` is accepted for `0..bound`, and if
+/// so return the index it maps to.
+///
+/// Draws strictly below `rejection_threshold(bound)` are rejected; accepted
+/// draws map to `value % bound`.
 #[cfg_attr(verus_only, verus_spec(ret =>
     requires
         bound >= 1,
-        bound <= usize::MAX as u64,
-        value >= 0x1_0000_0000_0000_0000int % (bound as int),
     ensures
-        ret < bound as usize,
-        ret as u64 == value % bound,
+        ret.is_some()
+            <==> value as int >= 0x1_0000_0000_0000_0000int % (bound as int),
+        ret matches Some(r)
+            ==> r < bound && r as u64 == value % (bound as u64),
 ))]
-pub(crate) fn map_accepted(value: u64, bound: u64) -> usize {
-    (value % bound) as usize
+pub(crate) fn accept_draw(value: u64, bound: usize) -> Option<usize> {
+    let bound = bound as u64;
+    let index = value % bound;
+    if value >= rejection_threshold(bound) {
+        Some(index as usize)
+    } else {
+        None
+    }
 }
 
 #[cfg(verus_only)]
@@ -183,32 +193,6 @@ proof fn lemma_rejection_sampling_inverse(bound: u64, v: int)
             accepted_value(bound, r, k) == threshold + k * b + offset;
 }
 
-/// Proves that any power-of-two bound (`2^k`, `k <= 63`) has threshold `0`,
-/// requiring zero rejections.
-proof fn lemma_power_of_two_zero_threshold(bound: u64)
-    requires
-        bound >= 1,
-        (bound & ((bound - 1) as u64)) == 0,
-    ensures
-        0x1_0000_0000_0000_0000int % (bound as int) == 0,
-{
-    if bound == 1 {
-        return;
-    }
-    let two64: int = 0x1_0000_0000_0000_0000int;
-    let b_minus_1: u64 = (bound - 1) as u64;
-    let neg: u64 = ((u64::MAX - bound) + 1) as u64;
-    assert(neg % bound == 0) by (bit_vector)
-        requires
-            bound >= 2,
-            b_minus_1 == sub(bound, 1),
-            (bound & b_minus_1) == 0,
-            neg == add(sub(0xffff_ffff_ffff_ffffu64, bound), 1);
-    let b: int = bound as int;
-    assert((neg as int) == two64 - b);
-    vstd::arithmetic::div_mod::lemma_mod_sub_multiples_vanish(two64, b);
-}
-
 } // verus!
 
 /// Copy as many buffered RNG bytes as available from `src[pos..]` into
@@ -260,15 +244,40 @@ pub(crate) fn copy_buffered_chunk(
     (pos + take, written + take)
 }
 
-/// A buffered OS CSPRNG whose internal byte buffer is zeroized on drop.
-pub(crate) struct Csprng {
+/// Where a [`Csprng`] draws its raw random bytes from.
+pub(crate) trait ByteSource {
+    fn fill(&mut self, dest: &mut [u8]) -> Result<(), getrandom::Error>;
+}
+
+/// The operating system CSPRNG, via [`getrandom::fill`].
+pub(crate) struct OsSource;
+
+impl ByteSource for OsSource {
+    fn fill(&mut self, dest: &mut [u8]) -> Result<(), getrandom::Error> {
+        getrandom::fill(dest)
+    }
+}
+
+/// A buffered CSPRNG whose internal byte buffer is zeroized on drop.
+pub(crate) struct Csprng<S: ByteSource = OsSource> {
+    source: S,
     buf: Zeroizing<[u8; BUFFER_SIZE]>,
     pos: usize,
 }
 
 impl Csprng {
     pub(crate) fn new() -> Csprng {
-        Csprng { buf: Zeroizing::new([0u8; BUFFER_SIZE]), pos: BUFFER_SIZE }
+        Csprng::from_source(OsSource)
+    }
+}
+
+impl<S: ByteSource> Csprng<S> {
+    fn from_source(source: S) -> Csprng<S> {
+        Csprng {
+            source,
+            buf: Zeroizing::new([0u8; BUFFER_SIZE]),
+            pos: BUFFER_SIZE,
+        }
     }
 
     pub(crate) fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Error> {
@@ -276,13 +285,13 @@ impl Csprng {
             return Ok(());
         }
         if dest.len() >= BUFFER_SIZE {
-            return getrandom::fill(dest).map_err(Error::rng);
+            return self.source.fill(dest).map_err(Error::rng);
         }
 
         let mut written = 0;
         while written < dest.len() {
             if self.pos == BUFFER_SIZE {
-                getrandom::fill(self.buf.as_mut()).map_err(Error::rng)?;
+                self.source.fill(self.buf.as_mut()).map_err(Error::rng)?;
                 self.pos = 0;
             }
             let (next_pos, next_written) = copy_buffered_chunk(
@@ -316,12 +325,10 @@ impl Csprng {
             return Ok(0);
         }
 
-        let bound = upper as u64;
-        let threshold = rejection_threshold(bound);
         loop {
             let value = self.next_u64()?;
-            if value >= threshold {
-                return Ok(map_accepted(value, bound));
+            if let Some(index) = accept_draw(value, upper) {
+                return Ok(index);
             }
         }
     }
@@ -346,6 +353,40 @@ mod tests {
 
     use super::*;
 
+    /// Replays `bytes` in order and fails once a request would read past
+    /// the end.
+    struct ScriptedSource {
+        bytes: Vec<u8>,
+        pos: usize,
+    }
+
+    impl ByteSource for ScriptedSource {
+        fn fill(&mut self, dest: &mut [u8]) -> Result<(), getrandom::Error> {
+            let end = self.pos + dest.len();
+            let chunk = self
+                .bytes
+                .get(self.pos..end)
+                .ok_or(getrandom::Error::UNEXPECTED)?;
+            dest.copy_from_slice(chunk);
+            self.pos = end;
+            Ok(())
+        }
+    }
+
+    fn scripted(bytes: Vec<u8>) -> Csprng<ScriptedSource> {
+        Csprng::from_source(ScriptedSource { bytes, pos: 0 })
+    }
+
+    /// One buffer refill holding `draws` as little-endian `u64`s followed by
+    /// zero bytes.
+    fn scripted_draws(draws: &[u64]) -> Csprng<ScriptedSource> {
+        let mut bytes: Vec<u8> =
+            draws.iter().flat_map(|d| d.to_le_bytes()).collect();
+        assert!(bytes.len() <= BUFFER_SIZE);
+        bytes.resize(BUFFER_SIZE, 0);
+        scripted(bytes)
+    }
+
     #[test]
     fn gen_range_rejects_zero_and_stays_within_bounds() {
         let mut rng = Csprng::new();
@@ -363,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn fill_bytes_handles_small_and_large_buffers() {
+    fn os_source_produces_nonzero_bytes() {
         let mut rng = Csprng::new();
         let mut small = [0u8; 17];
         rng.fill_bytes(&mut small).unwrap();
@@ -375,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn rejection_threshold_and_map_accepted_are_exact() {
+    fn rejection_threshold_matches_u128_reference() {
         let two64: u128 = 1u128 << 64;
         for bound in [1u64, 2, 3, 7, 10, 16, 26, 62, 88, 94, 256, 1024] {
             let threshold = rejection_threshold(bound);
@@ -385,41 +426,95 @@ mod tests {
             if bound.is_power_of_two() {
                 assert_eq!(threshold, 0);
             }
-            assert_eq!(
-                map_accepted(threshold, bound),
-                (threshold % bound) as usize,
-            );
-            assert_eq!(
-                map_accepted(u64::MAX, bound),
-                (u64::MAX % bound) as usize,
-            );
-        }
-
-        // Exhaustively verify uniform bucket counts on the reduced u8 domain
-        // (all 256 inputs) for every bound 1..=255.
-        for bound in 1u8..=255 {
-            let threshold =
-                if bound == 1 { 0 } else { ((u8::MAX - bound) + 1) % bound };
-            let mut counts = vec![0usize; usize::from(bound)];
-            for v in threshold..=u8::MAX {
-                counts[usize::from(v % bound)] += 1;
-            }
-            let expected = 256 / usize::from(bound);
-            assert!(counts.iter().all(|&c| c == expected));
         }
     }
 
     #[test]
-    fn fill_bytes_crosses_buffer_refill_boundary() {
-        let mut rng = Csprng::new();
+    fn gen_range_rejects_draws_below_threshold() {
+        // 2^64 mod 10 == 6: draws 0..=5 are rejected.
+        let mut rng = scripted_draws(&[0, 5, 6, 9]);
+        assert_eq!(rng.gen_range(10).unwrap(), 6);
+        assert_eq!(rng.gen_range(10).unwrap(), 9);
+
+        // 2^64 mod 62 == 16.
+        let mut rng = scripted_draws(&[15, 16]);
+        assert_eq!(rng.gen_range(62).unwrap(), 16);
+    }
+
+    #[test]
+    fn gen_range_maps_accepted_draws_exactly() {
+        let mut rng = scripted_draws(&[10, 1_234_567, u64::MAX, u64::MAX]);
+        assert_eq!(rng.gen_range(10).unwrap(), 0);
+        assert_eq!(rng.gen_range(10).unwrap(), 7);
+        assert_eq!(rng.gen_range(10).unwrap(), 5);
+        assert_eq!(rng.gen_range(62).unwrap(), 15);
+    }
+
+    #[test]
+    fn gen_range_uses_all_64_bits() {
+        // 2^56 mod 10 == 6 and 2^63 mod 10 == 8.
+        let mut rng = scripted_draws(&[7, (1 << 56) + 7, (1 << 63) + 7]);
+        assert_eq!(rng.gen_range(10).unwrap(), 7);
+        assert_eq!(rng.gen_range(10).unwrap(), 3);
+        assert_eq!(rng.gen_range(10).unwrap(), 5);
+    }
+
+    #[test]
+    fn ct_shuffle_u8_applies_scripted_permutation() {
+        // i = 3: 1 % 4 == 1, swap 3 and 1 -> [0, 3, 2, 1].
+        // i = 2: 0 is below 2^64 mod 3 == 1 and is rejected; 3 % 3 == 0,
+        //        swap 2 and 0 -> [2, 3, 0, 1].
+        // i = 1: 0 % 2 == 0, swap 1 and 0 -> [3, 2, 0, 1].
+        let mut rng = scripted_draws(&[1, 0, 3, 0]);
+        let mut items = [0u8, 1, 2, 3];
+        rng.ct_shuffle_u8(&mut items).unwrap();
+        assert_eq!(items, [3, 2, 0, 1]);
+    }
+
+    #[test]
+    fn fill_bytes_matches_scripted_stream_across_refill_boundary() {
+        let bytes: Vec<u8> = (0..=255u8).chain((0..=255u8).rev()).collect();
+        let mut rng = scripted(bytes);
         let mut first = [0u8; 250];
         let mut second = [0u8; 20];
         rng.fill_bytes(&mut first).unwrap();
         rng.fill_bytes(&mut second).unwrap();
-        assert!(first.iter().any(|&b| b != 0));
-        assert!(second.iter().any(|&b| b != 0));
+        assert_eq!(first.to_vec(), (0..250u8).collect::<Vec<u8>>());
+        assert_eq!(
+            second,
+            [
+                250, 251, 252, 253, 254, 255, 255, 254, 253, 252, 251, 250,
+                249, 248, 247, 246, 245, 244, 243, 242,
+            ],
+        );
+    }
 
-        // Deterministic cursor test for `copy_buffered_chunk`.
+    #[test]
+    fn fill_bytes_reads_large_requests_directly_from_source() {
+        let bytes: Vec<u8> = (0..556u16).map(|i| (i % 251) as u8).collect();
+        let mut rng = scripted(bytes.clone());
+        let mut exact = [0u8; 256];
+        let mut larger = [0u8; 300];
+        rng.fill_bytes(&mut exact).unwrap();
+        rng.fill_bytes(&mut larger).unwrap();
+        assert_eq!(exact.as_slice(), &bytes[..256]);
+        assert_eq!(larger.as_slice(), &bytes[256..]);
+        assert_eq!(&larger[..4], &[5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn failing_source_surfaces_as_rng_error() {
+        let is_rng = |err: Error| matches!(err.kind(), ErrorKind::Rng(_));
+        let mut rng = scripted(Vec::new());
+        assert!(is_rng(rng.fill_bytes(&mut [0u8; 17]).unwrap_err()));
+        assert!(is_rng(rng.fill_bytes(&mut [0u8; 512]).unwrap_err()));
+        assert!(is_rng(rng.next_u64().unwrap_err()));
+        assert!(is_rng(rng.gen_range(10).unwrap_err()));
+        assert!(is_rng(rng.ct_shuffle_u8(&mut [0u8, 1]).unwrap_err()));
+    }
+
+    #[test]
+    fn copy_buffered_chunk_advances_cursors() {
         let src = [10u8, 20, 30, 40];
         let mut dest = [0u8; 5];
         let (p1, w1) = copy_buffered_chunk(&src, 2, &mut dest, 0);
@@ -428,15 +523,5 @@ mod tests {
         let (p2, w2) = copy_buffered_chunk(&src, 0, &mut dest, w1);
         assert_eq!((p2, w2), (3, 5));
         assert_eq!(dest, [30, 40, 10, 20, 30]);
-    }
-
-    #[test]
-    fn shuffle_preserves_multiset() {
-        let mut rng = Csprng::new();
-        let mut items: Vec<u8> = (0..32).collect();
-        rng.ct_shuffle_u8(&mut items).unwrap();
-        let mut sorted = items.clone();
-        sorted.sort_unstable();
-        assert_eq!(sorted, (0..32).collect::<Vec<u8>>());
     }
 }

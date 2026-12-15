@@ -69,9 +69,9 @@ heuristic.
 
 Verus formally verifies core production primitives directly using Z3 SMT:
 
-* Exact unbiased `2^64 mod n` rejection threshold and a full 1-to-1 bijection
-  proving every bucket in `0..bound` has exact preimage count
-  `floor(2^64 / bound)`.
+* Exact unbiased `2^64 mod n` rejection threshold, the accept-or-reject
+  decision, and the mapping of accepted draws: a full 1-to-1 bijection proves
+  every bucket in `0..bound` has exact preimage count `floor(2^64 / bound)`.
 * Bounds and exact copying of buffered RNG chunks (`copy_buffered_chunk`).
 * Functional equivalence and multiset preservation of branchless selection and
   swaps (`ct_select_u8`, `ct_swap_u8`).
@@ -79,25 +79,25 @@ Verus formally verifies core production primitives directly using Z3 SMT:
   for boundary entropy enforcement.
 * Exact character-class bitmask iff soundness (`collect_class_mask`) and exact
   excluded-character counting (`count_excluded_by_subset`).
-* Exact integer proofs tying the default password and token constants to the
-  default 128-bit floor.
-* Exact output lengths, RFC 4648 alphabet membership, and full **injectivity**
-  (`encode(a) == encode(b) ==> a == b`) for `Base64Url`, `Hex`, and `Base32`.
+* Exact output lengths, alphabet membership (RFC 4648 `Base64Url` and
+  `Base32`, and lowercase hexadecimal for `Hex`), and full **injectivity**
+  (`encode(a) == encode(b) ==> a == b`).
 
-Verus does **not** verify: end-to-end sampling distribution over full
-`Password::generate`, `build()` policy compilation, `f64` entropy
-approximation, OS CSPRNG cryptographic quality (`getrandom`), compiler volatile
-lowering (`zeroize`), `subtle` assembly, or hardware constant-time execution.
-Those are covered by our unit/integration tests and widely used upstream
-crates (`getrandom` from rust-random, `zeroize` from RustCrypto, and `subtle`
-from dalek-cryptography).
+Verus does **not** verify: the rejection-sampling loop that draws from the OS
+CSPRNG, end-to-end sampling distribution over full `Password::generate`,
+default password and token policies, `build()` policy compilation, `f64`
+entropy approximation, OS CSPRNG cryptographic quality (`getrandom`), compiler
+volatile lowering (`zeroize`), `subtle` assembly, or hardware constant-time
+execution. Those are covered by our unit/integration tests and widely used
+upstream crates (`getrandom` from rust-random, `zeroize` from RustCrypto, and
+`subtle` from dalek-cryptography).
 
 ### Is `totem-sigil` constant-time?
 
 * `Secret::eq` uses `subtle::ConstantTimeEq` (constant-time for equal-length
   secrets; returns `false` immediately on differing lengths).
-* Password character selection, class-mask checks, permutation swaps, and RFC
-  4648 token encoders are written in **best-effort branchless** Rust with zero
+* Password character selection, class-mask checks, permutation swaps, and
+  token encoders are written in **best-effort branchless** Rust with zero
   secret-indexed lookup tables.
 * Because portable Rust has no LLVM timing guarantees and `value % bound` uses
   hardware division, `totem-sigil` does **not** claim formal hardware
