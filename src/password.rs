@@ -1091,6 +1091,24 @@ mod tests {
     }
 
     #[test]
+    fn custom_symbols_enables_symbols_class() {
+        let policy = Password::builder()
+            .length(24)
+            .symbols(false)
+            .custom_symbols("!@")
+            .build()
+            .unwrap();
+        for _ in 0..20 {
+            let pw = policy.generate().unwrap();
+            let s = pw.expose();
+            assert!(
+                s.chars().any(|c| c == '!' || c == '@'),
+                "expected custom symbol in {s}",
+            );
+        }
+    }
+
+    #[test]
     fn rejects_invalid_configurations() {
         assert_eq!(
             Password::builder().length(0).build().unwrap_err().kind(),
@@ -1182,6 +1200,31 @@ mod tests {
             assert!(s.chars().any(|c| DIGITS.contains(c)));
             assert!(s.chars().any(|c| DEFAULT_SYMBOLS.contains(c)));
         }
+    }
+
+    #[test]
+    fn exact_length_equals_classes_entropy_floor_is_exact() {
+        // Default 4 disjoint classes at length 4 have exactly
+        // 4! * 26 * 26 * 10 * 26 = 4,218,240 valid passwords (~22.008 bits).
+        assert!(
+            Password::builder()
+                .length(4)
+                .minimum_entropy_bits(22)
+                .build()
+                .is_ok()
+        );
+        let err = Password::builder()
+            .length(4)
+            .minimum_entropy_bits(23)
+            .build()
+            .unwrap_err();
+        assert_eq!(
+            err.kind(),
+            &ErrorKind::InsufficientEntropy {
+                actual_bits: 22,
+                minimum_bits: 23,
+            },
+        );
     }
 
     #[test]
@@ -1476,7 +1519,7 @@ mod tests {
     fn rejects_unsatisfiable_low_probability_policy_up_front() {
         // Length = 5, 4 disjoint printable-ASCII classes of sizes 1, 1, 1, and
         // 32 (pool = 35). Hitting all three 1-char classes in 5 draws from 35
-        // has P(valid) ≈ 1.4e-3, failing the (1 - p)^4096 <= 1e-9 check.
+        // has P(valid) ≈ 1.28e-3, failing the (1 - p)^4096 <= 1e-9 check.
         let all_ascii_symbols: String = (0x21u8..=0x7eu8)
             .map(char::from)
             .filter(|c| !c.is_ascii_alphanumeric())
@@ -1491,5 +1534,38 @@ mod tests {
             .build()
             .unwrap_err();
         assert_eq!(err.kind(), &ErrorKind::UnsatisfiablePolicy);
+    }
+
+    #[test]
+    fn failure_budget_boundary_rejects_len_7_and_accepts_len_8() {
+        // Same 35-char pool (class sizes 1, 1, 1, 32). The rejection budget
+        // (1 - p)^4096 <= 1e-9 requires p >= 0.005047:
+        // - length 7: p ≈ 0.00412 => (1 - p)^4096 ≈ 4.60e-8 > 1e-9 (reject)
+        // - length 8: p ≈ 0.00631 => (1 - p)^4096 ≈ 5.51e-12 <= 1e-9 (accept)
+        let all_ascii_symbols: String = (0x21u8..=0x7eu8)
+            .map(char::from)
+            .filter(|c| !c.is_ascii_alphanumeric())
+            .collect();
+        let excluded =
+            "BCDEFGHIJKLMNOPQRSTUVWXYZbcdefghijklmnopqrstuvwxyz123456789";
+
+        let err = Password::builder()
+            .length(7)
+            .exclude(excluded)
+            .custom_symbols(&all_ascii_symbols)
+            .minimum_entropy_bits(1)
+            .build()
+            .unwrap_err();
+        assert_eq!(err.kind(), &ErrorKind::UnsatisfiablePolicy);
+
+        assert!(
+            Password::builder()
+                .length(8)
+                .exclude(excluded)
+                .custom_symbols(&all_ascii_symbols)
+                .minimum_entropy_bits(1)
+                .build()
+                .is_ok()
+        );
     }
 }
