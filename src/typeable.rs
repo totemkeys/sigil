@@ -1,5 +1,9 @@
+#[cfg(verus_only)]
+use vstd::prelude::*;
 use zeroize::Zeroizing;
 
+#[cfg(verus_only)]
+use crate::bigint::{is_normalized, limbs_val, pow2_nat};
 use crate::{
     bigint::{BigUint, div_rem_u64_limbs, mul_u64_limbs},
     ct::ct_select_u8,
@@ -500,42 +504,311 @@ impl TypeablePasswordBuilder {
     }
 }
 
+#[cfg(verus_only)]
+verus! {
+
+spec fn sum_usize_spec(s: Seq<usize>) -> nat
+    decreases s.len(),
+{
+    if s.len() == 0 {
+        0
+    } else {
+        sum_usize_spec(s.drop_last()) + s.last() as nat
+    }
+}
+
+spec fn pow_nat(base: nat, exp: nat) -> nat
+    decreases exp,
+{
+    if exp == 0 {
+        1
+    } else {
+        pow_nat(base, (exp - 1) as nat) * base
+    }
+}
+
+spec fn choose_spec(n: nat, k: nat) -> nat
+    decreases n,
+{
+    if k == 0 {
+        1
+    } else if k > n {
+        0
+    } else if k == n {
+        1
+    } else {
+        choose_spec((n - 1) as nat, (k - 1) as nat)
+            + choose_spec((n - 1) as nat, k)
+    }
+}
+
+proof fn lemma_choose_one(n: nat)
+    requires
+        n >= 1,
+    ensures
+        choose_spec(n, 1) == n,
+    decreases n,
+{
+    if n > 1 {
+        assert(choose_spec((n - 1) as nat, 0) == 1);
+        lemma_choose_one((n - 1) as nat);
+    }
+}
+
+proof fn lemma_choose_sym(n: nat, k: nat)
+    requires
+        k <= n,
+    ensures
+        choose_spec(n, k) == choose_spec(n, (n - k) as nat),
+    decreases n,
+{
+    if k == 0 || k == n {
+    } else {
+        lemma_choose_sym((n - 1) as nat, (k - 1) as nat);
+        lemma_choose_sym((n - 1) as nat, k);
+    }
+}
+
+proof fn lemma_choose_step(n: nat, i: nat)
+    requires
+        i < n,
+    ensures
+        choose_spec(n, i) * ((n - i) as nat)
+            == choose_spec(n, i + 1) * (i + 1),
+    decreases n,
+{
+    if i == 0 {
+        assert(choose_spec(n, 0) == 1);
+        lemma_choose_one(n);
+        assert(1nat * n == n * 1nat) by (nonlinear_arith);
+    } else if i + 1 == n {
+        lemma_choose_sym(n, i);
+        lemma_choose_one(n);
+        assert(choose_spec(n, n) == 1);
+        assert(((n - i) as nat) == 1);
+        assert(n * 1nat == 1nat * n) by (nonlinear_arith);
+    } else {
+        let n1 = (n - 1) as nat;
+        let i1 = (i - 1) as nat;
+        lemma_choose_step(n1, i1);
+        lemma_choose_step(n1, i);
+        let a = choose_spec(n1, i1);
+        let b = choose_spec(n1, i);
+        let c = choose_spec(n1, i + 1);
+        assert(choose_spec(n, i) == a + b);
+        assert(choose_spec(n, i + 1) == b + c);
+        assert(
+            (a + b) * ((n - i) as nat) == (b + c) * (i + 1)
+        ) by (nonlinear_arith)
+            requires
+                i >= 1,
+                i + 1 < n,
+                n1 == n - 1,
+                i1 == i - 1,
+                a * ((n1 - i1) as nat) == b * (i1 + 1),
+                b * ((n1 - i) as nat) == c * (i + 1);
+    }
+}
+
+} // verus!
+
 /// Sum group sizes and add `groups.len() - 1` separators using saturating
 /// arithmetic so arbitrarily large caller-supplied group sizes cannot overflow
 /// before the length cap check.
+#[cfg_attr(verus_only, verus_spec(res =>
+    requires
+        groups@.len() >= 1,
+    ensures
+        res.0 as nat == (
+            if sum_usize_spec(groups@) <= usize::MAX as nat {
+                sum_usize_spec(groups@)
+            } else {
+                usize::MAX as nat
+            }
+        ),
+        res.1 as nat == (
+            if sum_usize_spec(groups@) + ((groups@.len() - 1) as nat) <= usize::MAX as nat {
+                sum_usize_spec(groups@) + ((groups@.len() - 1) as nat)
+            } else {
+                usize::MAX as nat
+            }
+        ),
+))]
 fn compute_group_lengths(groups: &[usize]) -> (usize, usize) {
     let mut total_slots: usize = 0;
-    for &g in groups {
-        total_slots = total_slots.saturating_add(g);
+    let mut i: usize = 0;
+    #[cfg(verus_only)]
+    proof! {
+        assert(groups@.subrange(0, 0) =~= Seq::<usize>::empty());
     }
-    let total_len = total_slots.saturating_add(groups.len() - 1);
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            i <= groups@.len(),
+            total_slots as nat == (
+                if sum_usize_spec(groups@.subrange(0, i as int)) <= usize::MAX as nat {
+                    sum_usize_spec(groups@.subrange(0, i as int))
+                } else {
+                    usize::MAX as nat
+                }
+            ),
+        decreases groups@.len() - i,
+    ))]
+    while i < groups.len() {
+        let g = groups[i];
+        #[cfg(verus_only)]
+        proof! {
+            let next = groups@.subrange(0, (i + 1) as int);
+            assert(next.drop_last() =~= groups@.subrange(0, i as int));
+            assert(next.last() == g);
+        }
+        total_slots = if total_slots <= usize::MAX - g {
+            total_slots + g
+        } else {
+            usize::MAX
+        };
+        i += 1;
+    }
+    #[cfg(verus_only)]
+    proof! {
+        assert(groups@.subrange(0, groups@.len() as int) =~= groups@);
+    }
+    let seps = groups.len() - 1;
+    let total_len = if total_slots <= usize::MAX - seps {
+        total_slots + seps
+    } else {
+        usize::MAX
+    };
     (total_slots, total_len)
 }
 
 /// Multiply a normalized `BigUint` limb vector in place by `C(n, k)`.
+#[cfg_attr(verus_only, verus_spec(
+    requires
+        is_normalized(old(limbs)@),
+        k <= n,
+    ensures
+        is_normalized(final(limbs)@),
+        limbs_val(final(limbs)@)
+            == limbs_val(old(limbs)@) * choose_spec(n as nat, k as nat),
+))]
 fn mul_choose_limbs(limbs: &mut Vec<u64>, n: usize, k: usize) {
     let r = if k <= n - k { k } else { n - k };
     let mut i: usize = 0;
+    #[cfg(verus_only)]
+    proof_decl! { let ghost base = limbs_val(old(limbs)@); }
+    #[cfg(verus_only)]
+    proof! {
+        assert(choose_spec(n as nat, 0) == 1nat);
+        assert(limbs_val(limbs@) == base * choose_spec(n as nat, 0));
+    }
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            i <= r,
+            r <= n,
+            r as nat == (if k <= n - k { k as nat } else { (n - k) as nat }),
+            is_normalized(limbs@),
+            limbs_val(limbs@) == base * choose_spec(n as nat, i as nat),
+        decreases r - i,
+    ))]
     while i < r {
+        #[cfg(verus_only)]
+        proof_decl! { let ghost pre_val = limbs_val(limbs@); }
         mul_u64_limbs(limbs, (n - i) as u64);
-        let rem = div_rem_u64_limbs(limbs, (i + 1) as u64);
+        let div = (i + 1) as u64;
+        let rem = div_rem_u64_limbs(limbs, div);
+        #[cfg(verus_only)]
+        proof! {
+            lemma_choose_step(n as nat, i as nat);
+            let target = base * choose_spec(n as nat, (i + 1) as nat);
+            assert(
+                pre_val * ((n - i) as nat) == target * (div as nat)
+            ) by (nonlinear_arith)
+                requires
+                    pre_val == base * choose_spec(n as nat, i as nat),
+                    target == base * choose_spec(n as nat, (i + 1) as nat),
+                    choose_spec(n as nat, i as nat) * ((n - i) as nat)
+                        == choose_spec(n as nat, (i + 1) as nat) * ((i + 1) as nat),
+                    div as nat == (i + 1) as nat;
+            assert(rem == 0 && limbs_val(limbs@) == target)
+                by (nonlinear_arith)
+                requires
+                    limbs_val(limbs@) * (div as nat) + (rem as nat)
+                        == target * (div as nat),
+                    (rem as nat) < (div as nat),
+                    (div as nat) >= 1;
+        }
         assert!(rem == 0, "binomial coefficient step must divide evenly");
         i += 1;
+    }
+    #[cfg(verus_only)]
+    proof! {
+        if k > n - k {
+            lemma_choose_sym(n as nat, k as nat);
+        }
     }
 }
 
 /// Multiply a normalized `BigUint` limb vector in place by `base^exp`.
+#[cfg_attr(verus_only, verus_spec(
+    requires
+        is_normalized(old(limbs)@),
+    ensures
+        is_normalized(final(limbs)@),
+        limbs_val(final(limbs)@)
+            == limbs_val(old(limbs)@) * pow_nat(base as nat, exp as nat),
+))]
 fn mul_pow_limbs(limbs: &mut Vec<u64>, base: usize, exp: usize) {
     let b = base as u64;
     let mut i: usize = 0;
+    #[cfg(verus_only)]
+    proof_decl! { let ghost orig = limbs_val(old(limbs)@); }
+    #[cfg(verus_only)]
+    proof! {
+        assert(pow_nat(base as nat, 0) == 1nat);
+        assert(limbs_val(limbs@) == orig * pow_nat(base as nat, 0));
+    }
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            i <= exp,
+            b == base as u64,
+            is_normalized(limbs@),
+            limbs_val(limbs@) == orig * pow_nat(base as nat, i as nat),
+        decreases exp - i,
+    ))]
     while i < exp {
+        #[cfg(verus_only)]
+        proof_decl! { let ghost pre = limbs_val(limbs@); }
         mul_u64_limbs(limbs, b);
+        #[cfg(verus_only)]
+        proof! {
+            let p_i = pow_nat(base as nat, i as nat);
+            let p_next = pow_nat(base as nat, (i + 1) as nat);
+            assert(p_next == p_i * (base as nat));
+            assert(limbs_val(limbs@) == orig * p_next) by (nonlinear_arith)
+                requires
+                    pre == orig * p_i,
+                    limbs_val(limbs@) == pre * (base as nat),
+                    p_next == p_i * (base as nat);
+        }
         i += 1;
     }
 }
 
 /// Exact cardinality `C(n, u) * C(n - u, d) * U^u * D^d * L^(n - u - d)` as a
 /// normalized base-`2^64` limb vector.
+#[cfg_attr(verus_only, verus_spec(limbs =>
+    requires
+        u <= n,
+        d <= n - u,
+    ensures
+        is_normalized(limbs@),
+        limbs_val(limbs@)
+            == ((((choose_spec(n as nat, u as nat)
+                * choose_spec((n - u) as nat, d as nat))
+                * pow_nat(upper_len as nat, u as nat))
+                * pow_nat(digit_len as nat, d as nat))
+                * pow_nat(lower_len as nat, (n - u - d) as nat)),
+))]
 fn exact_typeable_count_limbs(
     n: usize,
     u: usize,
@@ -545,7 +818,17 @@ fn exact_typeable_count_limbs(
     lower_len: usize,
 ) -> Vec<u64> {
     let l = n - u - d;
-    let mut limbs = vec![1u64];
+    let mut limbs: Vec<u64> = Vec::new();
+    limbs.push(1u64);
+    #[cfg(verus_only)]
+    proof! {
+        assert(limbs@.drop_last() =~= Seq::<u64>::empty());
+        assert(limbs@.last() == 1u64);
+        assert(pow2_nat(0) == 1nat);
+        assert(limbs_val(Seq::<u64>::empty()) == 0nat);
+        assert(limbs_val(limbs@) == 1nat);
+        assert(is_normalized(limbs@));
+    }
     mul_choose_limbs(&mut limbs, n, u);
     mul_choose_limbs(&mut limbs, n - u, d);
     mul_pow_limbs(&mut limbs, upper_len, u);
