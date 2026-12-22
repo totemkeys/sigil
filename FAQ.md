@@ -8,6 +8,37 @@ repository lives at `totemkeys/sigil` and publishes as `totem-sigil` (Rust
 import name `totem_sigil`). If you prefer a short import in your code, alias
 it with `use totem_sigil as sigil;`.
 
+### Why typeable passwords, and what formats are out of scope?
+
+Every format `totem-sigil` ships must meet two requirements: it must reach the
+128-bit default floor at sane lengths, and the number of equally likely outputs
+must be countable exactly.
+
+`typeable_password()` exists for secrets humans have to type once (Wi-Fi
+screens, TVs, consoles, or other people's devices) — not memorize. Keeping
+almost every character lowercase, splitting into short hyphenated groups, and
+removing look-alikes (`0`, `O`, `1`, `l`, `I`) minimizes keyboard-mode switches
+and transcription errors while still giving an exact count of
+`C(N, u) * C(N - u, d) * U^u * D^d * L^(N - u - d)` (~137.9 bits in 31
+characters by default).
+
+The same guardrail and scope constraints keep four common password-generator
+features out of this crate:
+
+* **Pronounceable syllables**: CVC syllables (`19 * 6 * 19` = 2,166 per
+  3-letter syllable, ~3.7 bits/letter) need ~35 letters to reach 128 bits —
+  longer than the ~30-character range typed passwords target. That is a
+  length and usability trade-off rather than an uncountable format.
+* **Wordlists / passphrases**: see below — 128 bits of Diceware takes 10 EFF
+  words (~79 characters), which exceeds bcrypt's 72-byte limit and isn't
+  memorizable, and shipping a wordlist adds third-party CC-BY data.
+* **PINs**: 4–6 digits (13–20 bits) rely on server or hardware throttling
+  rather than cryptographic strength.
+* **Offensive-word filters**: a fixed blocklist can be counted exactly and
+  rejection sampling would remain uniform, but counting over overlapping
+  forbidden substrings and shipping curated blocklists adds complexity and
+  data we deliberately keep out of scope.
+
 ### Why no passphrases or PINs?
 
 `totem-sigil` focuses on 128-bit+ cryptographic secrets for password managers
@@ -75,28 +106,38 @@ Verus formally verifies core production primitives directly using Z3 SMT:
 * Bounds and exact copying of buffered RNG chunks (`copy_buffered_chunk`).
 * Functional equivalence and multiset preservation of branchless selection and
   swaps (`ct_select_u8`, `ct_swap_u8`).
-* Exact multi-limb `BigUint` arithmetic (`mul`, `add`, `sub`, `bit_len`) used
-  for boundary entropy enforcement.
+* Exact multi-limb `BigUint` arithmetic (`mul`, `div_rem`, `add`, `sub`,
+  `bit_len`) used for boundary entropy enforcement.
+* The arithmetic that evaluates the `TypeablePassword` count
+  (`C(n, u) * C(n - u, d) * U^u * D^d * L^(n - u - d)`, including proving
+  every binomial division step leaves remainder `0`) and saturating
+  group-length summing (`compute_group_lengths`).
 * Exact character-class bitmask iff soundness (`collect_class_mask`) and exact
   excluded-character counting (`count_excluded_by_subset`).
 * Exact output lengths, alphabet membership (RFC 4648 `Base64Url` and
   `Base32`, and lowercase hexadecimal for `Hex`), and full **injectivity**
   (`encode(a) == encode(b) ==> a == b`).
 
-Verus does **not** verify: the rejection-sampling loop that draws from the OS
-CSPRNG, end-to-end sampling distribution over full `Password::generate`,
-default password and token policies, `build()` policy compilation, `f64`
-entropy approximation, OS CSPRNG cryptographic quality (`getrandom`), compiler
-volatile lowering (`zeroize`), `subtle` assembly, or hardware constant-time
-execution. Those are covered by our unit/integration tests and widely used
-upstream crates (`getrandom` from rust-random, `zeroize` from RustCrypto, and
-`subtle` from dalek-cryptography).
+Verus does **not** verify: that the `TypeablePassword` cardinality formula
+equals the number of distinct outputs `TypeablePassword::generate` can produce
+(which rests on the disjoint-alphabet invariant and brute-force enumeration
+tests of tiny formats), the rejection-sampling loop that draws from the OS
+CSPRNG, end-to-end sampling distributions over full `Password::generate` or
+`TypeablePassword::generate`, default password and token policies, `build()`
+policy compilation, `f64` entropy approximation, OS CSPRNG cryptographic
+quality (`getrandom`), compiler volatile lowering (`zeroize`), `subtle`
+assembly, or hardware constant-time execution. Those are covered by our
+unit/integration tests and widely used upstream crates (`getrandom` from
+rust-random, `zeroize` from RustCrypto, and `subtle` from dalek-cryptography).
 
 ### Is `totem-sigil` constant-time?
 
 * `Secret::eq` uses `subtle::ConstantTimeEq` (constant-time for equal-length
   secrets; returns `false` immediately on differing lengths).
-* Password character selection, class-mask checks, permutation swaps, and
+* Password character selection, class-mask checks, permutation swaps,
+  typeable-password slot selection (branchless shuffle of the public-length
+  slot-kind array, three unconditional per-slot draws using public alphabet
+  bounds, and linear-scan constant-time selection of the slot character), and
   token encoders are written in **best-effort branchless** Rust with zero
   secret-indexed lookup tables.
 * Because portable Rust has no LLVM timing guarantees and `value % bound` uses
@@ -104,9 +145,9 @@ upstream crates (`getrandom` from rust-random, `zeroize` from RustCrypto, and
   constant-time guarantees (e.g., against hostile co-resident SGX enclave
   attackers).
 
-### Why are `PasswordBuilder` and `TokenBuilder` `Clone` instead of `Copy`?
+### Why are `PasswordBuilder`, `TypeablePasswordBuilder`, and `TokenBuilder` `Clone` instead of `Copy`?
 
-Even though both builders use fixed zero-allocation stack tables internally,
-omitting `Copy` from the public API avoids a SemVer lock-in: future minor
-versions can add builder fields that allocate if ever needed without breaking
-downstream callers.
+Even though all three builders use fixed zero-allocation stack tables
+internally, omitting `Copy` from the public API avoids a SemVer lock-in:
+future minor versions can add builder fields that allocate if ever needed
+without breaking downstream callers.
