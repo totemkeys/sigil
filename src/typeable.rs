@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use zeroize::Zeroizing;
 
 use crate::{
@@ -99,8 +97,28 @@ impl GroupsState {
 ///
 /// For the common case with strong defaults (`[7, 7, 7, 7]`, separator `'-'`,
 /// 1 uppercase, 1 digit, look-alikes excluded; 31 characters, ~137.9 bits),
-/// call [`TypeablePassword::new`] or customize with
+/// call [`crate::typeable_password`]. To customize the format, use
 /// [`TypeablePassword::builder`].
+///
+/// # Example
+///
+/// ```
+/// use totem_sigil::TypeablePassword;
+///
+/// let policy = TypeablePassword::builder()
+///     .groups(&[6, 6, 7, 7])
+///     .separator('-')
+///     .uppercase(1)
+///     .digits(1)
+///     .build()?;
+///
+/// let pw1 = policy.generate()?;
+/// let pw2 = policy.generate()?;
+/// assert_ne!(pw1, pw2);
+/// assert_eq!(pw1.len(), 29);
+/// assert!(policy.entropy_bits() > 128.0);
+/// # Ok::<(), totem_sigil::Error>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct TypeablePassword {
     groups: [usize; MAX_GROUPS],
@@ -214,6 +232,23 @@ impl TypeablePassword {
 }
 
 /// A builder for configuring a [`TypeablePassword`] generator.
+///
+/// # Example
+///
+/// ```
+/// use totem_sigil::TypeablePassword;
+///
+/// let pw = TypeablePassword::builder()
+///     .groups(&[7, 7, 7, 7])
+///     .separator('_')
+///     .uppercase(2)
+///     .digits(2)
+///     .generate()?;
+///
+/// assert_eq!(pw.len(), 31);
+/// assert_eq!(pw.expose().matches('_').count(), 3);
+/// # Ok::<(), totem_sigil::Error>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct TypeablePasswordBuilder {
     groups: GroupsState,
