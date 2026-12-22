@@ -106,6 +106,7 @@ mod password;
 mod rng;
 mod secret;
 mod token;
+mod typeable;
 
 /// Generate a strong 24-character password containing uppercase letters,
 /// lowercase letters, digits, and symbols (~154.9 bits of entropy).

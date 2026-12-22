@@ -1,5 +1,5 @@
 //! Minimal arbitrary-precision unsigned integer (base `2^64`, little-endian)
-//! used for exact integer inclusion-exclusion at entropy-floor boundaries,
+//! used for exact integer cardinality checks at entropy-floor boundaries,
 //! with Verus proofs of exact arithmetic and bit-length invariants.
 
 #[cfg(verus_only)]
@@ -147,7 +147,7 @@ fn trim_leading_zeros(limbs: &mut Vec<u64>) {
         is_normalized(final(limbs)@),
         limbs_val(final(limbs)@) == limbs_val(old(limbs)@) * (factor as nat),
 ))]
-fn mul_u64_limbs(limbs: &mut Vec<u64>, factor: u64) {
+pub(crate) fn mul_u64_limbs(limbs: &mut Vec<u64>, factor: u64) {
     if factor == 0 || limbs.is_empty() {
         limbs.clear();
         #[cfg(verus_only)]
@@ -276,6 +276,25 @@ fn mul_u64_limbs(limbs: &mut Vec<u64>, factor: u64) {
     } else {
         trim_leading_zeros(limbs);
     }
+}
+
+/// Divide a normalized little-endian base-`2^64` limb vector in place by
+/// `divisor > 0`, returning the remainder.
+pub(crate) fn div_rem_u64_limbs(limbs: &mut Vec<u64>, divisor: u64) -> u64 {
+    assert!(divisor > 0, "BigUint division by zero");
+    let d = u128::from(divisor);
+    let mut rem: u128 = 0;
+    let mut i: usize = limbs.len();
+    while i > 0 {
+        i -= 1;
+        let cur = rem * 0x1_0000_0000_0000_0000u128 + u128::from(limbs[i]);
+        let q = cur / d;
+        let r = cur % d;
+        limbs[i] = q as u64;
+        rem = r;
+    }
+    trim_leading_zeros(limbs);
+    rem as u64
 }
 
 /// Add `b` into `a` in place.
@@ -721,8 +740,18 @@ impl BigUint {
         }
     }
 
+    pub(crate) fn from_normalized_limbs(limbs: Vec<u64>) -> BigUint {
+        debug_assert!(limbs.last().is_none_or(|&top| top != 0));
+        BigUint { limbs }
+    }
+
     pub(crate) fn mul_u64(&mut self, factor: u64) {
         mul_u64_limbs(&mut self.limbs, factor);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn div_rem_u64(&mut self, divisor: u64) -> u64 {
+        div_rem_u64_limbs(&mut self.limbs, divisor)
     }
 
     pub(crate) fn pow(base: usize, exp: usize) -> BigUint {
@@ -818,5 +847,31 @@ mod tests {
         a.mul_u64(0);
         assert!(a.limbs.is_empty());
         assert_eq!(a.bit_len(), 0);
+    }
+
+    #[test]
+    fn div_rem_u64_handles_multi_limb_exact_and_remainder() {
+        // 0 / d == 0 rem 0.
+        let mut z = BigUint::from_u64(0);
+        assert_eq!(z.div_rem_u64(7), 0);
+        assert!(z.limbs.is_empty());
+
+        // Exact multi-limb round-trip: (2^130 + 17) * 97 / 97.
+        let mut x = BigUint::pow(2, 130);
+        x.add_assign(&BigUint::from_u64(17));
+        let original = x.clone();
+        x.mul_u64(97);
+        assert_eq!(x.div_rem_u64(97), 0);
+        assert_eq!(x, original);
+
+        // Non-zero remainder across limb boundary: (2^64 + 7) = 3 * 6148914691236517207 + 2.
+        let mut y = BigUint { limbs: vec![7, 1] };
+        assert_eq!(y.div_rem_u64(3), 2);
+        assert_eq!(y.limbs, vec![6_148_914_691_236_517_207]);
+
+        // Quotient shrinks to zero when dividend < divisor.
+        let mut small = BigUint::from_u64(5);
+        assert_eq!(small.div_rem_u64(10), 5);
+        assert!(small.limbs.is_empty());
     }
 }
