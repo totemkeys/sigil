@@ -226,6 +226,46 @@ pub(crate) fn ascii_bytes_into_zeroizing_string(
     Zeroizing::new(s)
 }
 
+/// Enforce a minimum combinatorial entropy floor in bits against an `f64`
+/// estimate, falling back to exact integer cardinality only near the
+/// enforcement threshold or near an integer bit boundary (so `actual_bits`
+/// metadata never disagrees across floors).
+///
+/// Zero-entropy policies are always rejected regardless of `min_entropy_bits`.
+/// Returns the (possibly clamped) `f64` entropy when the floor is satisfied.
+pub(crate) fn enforce_entropy_floor(
+    mut entropy_bits: f64,
+    min_entropy_bits: u32,
+    exact_count: impl FnOnce() -> BigUint,
+) -> Result<f64, Error> {
+    let min_bits = min_entropy_bits.max(1);
+    let min_f64 = f64::from(min_bits);
+    if entropy_bits < min_f64 - 1.0 {
+        let actual = if entropy_bits <= 0.0 {
+            0
+        } else if (entropy_bits - entropy_bits.round()).abs() < 1e-6 {
+            exact_count().bit_len().saturating_sub(1) as u32
+        } else {
+            entropy_bits.floor() as u32
+        };
+        return Err(Error::insufficient_entropy(actual, min_bits));
+    }
+    if entropy_bits <= min_f64 + 1.0 {
+        let bit_len = exact_count().bit_len();
+        // `C >= 2^min_bits` iff `bit_len(C) > min_bits`.
+        if bit_len <= (min_bits as usize) {
+            let actual = bit_len.saturating_sub(1) as u32;
+            return Err(Error::insufficient_entropy(actual, min_bits));
+        }
+        // Exact cardinality proved true entropy >= min_bits, so never report
+        // a rounded float below the enforced floor.
+        if entropy_bits < min_f64 {
+            entropy_bits = min_f64;
+        }
+    }
+    Ok(entropy_bits)
+}
+
 #[derive(Clone, Copy, Debug)]
 enum CustomSymbols {
     Default,
@@ -541,17 +581,11 @@ impl PasswordBuilder {
             (SamplingStrategy::Rejection { target_mask }, entropy)
         };
 
-        // Enforce the minimum entropy floor. Fast-fail when the `f64` estimate
-        // is more than 1 bit below `min_bits`, using exact integer cardinality
-        // only near the enforcement boundary or near an integer bit boundary
-        // (so `actual_bits` metadata never disagrees across floors).
         if enforce_min_entropy {
-            let min_bits = self.min_entropy_bits.max(1);
-            let min_f64 = f64::from(min_bits);
-            if entropy_bits < min_f64 - 1.0 {
-                let actual = if entropy_bits <= 0.0 {
-                    0
-                } else if (entropy_bits - entropy_bits.round()).abs() < 1e-6 {
+            entropy_bits = enforce_entropy_floor(
+                entropy_bits,
+                self.min_entropy_bits,
+                || {
                     exact_valid_count(
                         self.length,
                         pool_bytes.len(),
@@ -560,34 +594,8 @@ impl PasswordBuilder {
                         &required_classes,
                         classes_disjoint,
                     )
-                    .bit_len()
-                    .saturating_sub(1) as u32
-                } else {
-                    entropy_bits.floor() as u32
-                };
-                return Err(Error::insufficient_entropy(actual, min_bits));
-            }
-            if entropy_bits <= min_f64 + 1.0 {
-                let exact_count = exact_valid_count(
-                    self.length,
-                    pool_bytes.len(),
-                    &pool_masks,
-                    k,
-                    &required_classes,
-                    classes_disjoint,
-                );
-                let bit_len = exact_count.bit_len();
-                // `C >= 2^min_bits` iff `bit_len(C) > min_bits`.
-                if bit_len <= (min_bits as usize) {
-                    let actual = bit_len.saturating_sub(1) as u32;
-                    return Err(Error::insufficient_entropy(actual, min_bits));
-                }
-                // Exact cardinality proved true entropy >= min_bits, so never
-                // report a rounded float below the enforced floor.
-                if entropy_bits < min_f64 {
-                    entropy_bits = min_f64;
-                }
-            }
+                },
+            )?;
         }
 
         Ok(Password {
@@ -1719,5 +1727,24 @@ mod tests {
                 .build()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn enforce_entropy_floor_skips_exact_count_outside_boundary_and_clamps() {
+        let never =
+            || -> BigUint { panic!("exact_count should not be called") };
+        assert_eq!(enforce_entropy_floor(135.5, 128, never).unwrap(), 135.5);
+        assert_eq!(
+            enforce_entropy_floor(103.3, 128, never).unwrap_err().kind(),
+            &ErrorKind::InsufficientEntropy {
+                actual_bits: 103,
+                minimum_bits: 128,
+            },
+        );
+        // Estimate rounded slightly below min_bits, exact count == 2^128 -> clamp to 128.0.
+        let clamped =
+            enforce_entropy_floor(127.9999999, 128, || BigUint::pow(2, 128))
+                .unwrap();
+        assert_eq!(clamped, 128.0);
     }
 }
