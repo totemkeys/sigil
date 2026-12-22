@@ -1,12 +1,18 @@
 #![allow(dead_code)]
 
+use zeroize::Zeroizing;
+
 use crate::{
     bigint::{BigUint, div_rem_u64_limbs, mul_u64_limbs},
+    ct::ct_select_u8,
     error::Error,
     password::{
         AMBIGUOUS, DEFAULT_MIN_ENTROPY_BITS, DIGITS, LOWERCASE,
-        MAX_PASSWORD_LENGTH, UPPERCASE, enforce_entropy_floor,
+        MAX_PASSWORD_LENGTH, UPPERCASE, ascii_bytes_into_zeroizing_string,
+        enforce_entropy_floor,
     },
+    rng::Csprng,
+    secret::Secret,
 };
 
 const DEFAULT_GROUPS: [usize; 4] = [7, 7, 7, 7];
@@ -14,6 +20,10 @@ const DEFAULT_SEPARATOR: char = '-';
 const DEFAULT_UPPERCASE: usize = 1;
 const DEFAULT_DIGITS: usize = 1;
 const MAX_GROUPS: usize = 16;
+
+const KIND_LOWER: u8 = 0;
+const KIND_UPPER: u8 = 1;
+const KIND_DIGIT: u8 = 2;
 
 /// Uppercase ASCII letters with [`AMBIGUOUS`] characters (`I`, `O`) removed.
 const UPPER_UNAMBIGUOUS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -137,6 +147,69 @@ impl TypeablePassword {
     #[must_use]
     pub fn entropy_bits(&self) -> f64 {
         self.entropy_bits
+    }
+
+    /// Generate a new typeable password using the OS CSPRNG.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the OS CSPRNG fails.
+    pub fn generate(&self) -> Result<Secret, Error> {
+        let mut rng = Csprng::new();
+        let bytes = self.sample(&mut rng)?;
+        let value = ascii_bytes_into_zeroizing_string(bytes);
+        Ok(Secret::new(value, self.entropy_bits))
+    }
+
+    fn sample(&self, rng: &mut Csprng) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let mut slot_kinds =
+            Zeroizing::new(vec![KIND_LOWER; self.total_slots]);
+        for slot in &mut slot_kinds[..self.uppercase] {
+            *slot = KIND_UPPER;
+        }
+        for slot in
+            &mut slot_kinds[self.uppercase..self.uppercase + self.digits]
+        {
+            *slot = KIND_DIGIT;
+        }
+        // Fisher-Yates over a multiset yields a uniform arrangement over all
+        // C(N, u) * C(N - u, d) distinct placements.
+        rng.ct_shuffle_u8(slot_kinds.as_mut_slice())?;
+
+        let mut out = Zeroizing::new(Vec::with_capacity(self.total_len));
+        let mut slot_idx = 0usize;
+        for (group_idx, &group_size) in
+            self.groups[..self.group_count].iter().enumerate()
+        {
+            if group_idx > 0 {
+                out.push(self.separator);
+            }
+            for _ in 0..group_size {
+                let kind = slot_kinds[slot_idx];
+                slot_idx += 1;
+                // Draw from all three alphabets directly into a zeroized
+                // buffer so the CSPRNG bound never depends on the secret slot
+                // kind and partial draws are wiped on an RNG error.
+                let mut candidates = Zeroizing::new([0u8; 3]);
+                candidates[usize::from(KIND_LOWER)] = ct_select_u8(
+                    self.lower_alphabet,
+                    rng.gen_range(self.lower_alphabet.len())?,
+                );
+                candidates[usize::from(KIND_UPPER)] = ct_select_u8(
+                    self.upper_alphabet,
+                    rng.gen_range(self.upper_alphabet.len())?,
+                );
+                candidates[usize::from(KIND_DIGIT)] = ct_select_u8(
+                    self.digit_alphabet,
+                    rng.gen_range(self.digit_alphabet.len())?,
+                );
+                out.push(ct_select_u8(
+                    candidates.as_slice(),
+                    usize::from(kind),
+                ));
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -280,6 +353,19 @@ impl TypeablePasswordBuilder {
     /// [`crate::ErrorKind::InsufficientEntropy`].
     pub fn entropy_bits(&self) -> Result<f64, Error> {
         Ok(self.compile(false)?.entropy_bits())
+    }
+
+    /// Build the policy and immediately generate one typeable password.
+    ///
+    /// For generating many passwords with the same policy, prefer
+    /// [`TypeablePasswordBuilder::build`] so validation runs only once.
+    ///
+    /// # Errors
+    ///
+    /// Returns any validation error from [`TypeablePasswordBuilder::build`] or
+    /// an OS CSPRNG error from [`TypeablePassword::generate`].
+    pub fn generate(&self) -> Result<Secret, Error> {
+        self.build()?.generate()
     }
 
     fn compile(
@@ -940,5 +1026,275 @@ mod tests {
                 .kind(),
             &ErrorKind::InvalidSeparator('a'),
         );
+    }
+
+    fn assert_matches_structure(
+        secret: &str,
+        groups: &[usize],
+        sep: char,
+        expected_u: usize,
+        expected_d: usize,
+        exclude_ambiguous: bool,
+    ) {
+        let (upper, digit, lower) = if exclude_ambiguous {
+            (UPPER_UNAMBIGUOUS, DIGITS_UNAMBIGUOUS, LOWER_UNAMBIGUOUS)
+        } else {
+            (UPPERCASE.as_bytes(), DIGITS.as_bytes(), LOWERCASE.as_bytes())
+        };
+        let parts: Vec<&str> = if groups.len() == 1 {
+            vec![secret]
+        } else {
+            secret.split(sep).collect()
+        };
+        assert_eq!(
+            parts.len(),
+            groups.len(),
+            "group count mismatch: {secret}"
+        );
+        for (part, &expected_len) in parts.iter().zip(groups.iter()) {
+            assert_eq!(
+                part.len(),
+                expected_len,
+                "group length mismatch in {secret}",
+            );
+        }
+
+        let mut u_count = 0usize;
+        let mut d_count = 0usize;
+        let mut l_count = 0usize;
+        for part in &parts {
+            for &b in part.as_bytes() {
+                if upper.contains(&b) {
+                    u_count += 1;
+                } else if digit.contains(&b) {
+                    d_count += 1;
+                } else if lower.contains(&b) {
+                    l_count += 1;
+                } else {
+                    panic!("unexpected byte {:?} in {secret}", b as char);
+                }
+            }
+        }
+        let total_slots: usize = groups.iter().sum();
+        assert_eq!(u_count, expected_u, "uppercase count in {secret}");
+        assert_eq!(d_count, expected_d, "digit count in {secret}");
+        assert_eq!(
+            l_count,
+            total_slots - expected_u - expected_d,
+            "lowercase count in {secret}",
+        );
+    }
+
+    #[test]
+    fn default_generation_matches_structure_and_excludes_ambiguous() {
+        let policy = TypeablePassword::default();
+        let mut upper_groups_seen = [false; 4];
+        let mut digit_groups_seen = [false; 4];
+
+        for _ in 0..80 {
+            let pw = policy.generate().unwrap();
+            let s = pw.expose();
+            assert_eq!(s.len(), 31);
+            assert!((pw.entropy_bits() - policy.entropy_bits()).abs() < 1e-12);
+            assert_matches_structure(s, &[7, 7, 7, 7], '-', 1, 1, true);
+            for bad in AMBIGUOUS.chars() {
+                assert!(!s.contains(bad), "ambiguous {bad:?} in {s}");
+            }
+            for (gi, part) in s.split('-').enumerate() {
+                if part.bytes().any(|b| UPPER_UNAMBIGUOUS.contains(&b)) {
+                    upper_groups_seen[gi] = true;
+                }
+                if part.bytes().any(|b| DIGITS_UNAMBIGUOUS.contains(&b)) {
+                    digit_groups_seen[gi] = true;
+                }
+            }
+        }
+        // Across 80 draws, P(any group never gets the uppercase or digit)
+        // <= 8 * (3/4)^80 < 8.2e-10.
+        assert!(upper_groups_seen.iter().all(|&seen| seen));
+        assert!(digit_groups_seen.iter().all(|&seen| seen));
+    }
+
+    #[test]
+    fn custom_groups_separators_and_edge_class_counts_generate_validly() {
+        // Unequal groups, custom separator, ambiguous allowed.
+        let pw = TypeablePassword::builder()
+            .groups(&[6, 6, 7, 7])
+            .separator('_')
+            .uppercase(2)
+            .digits(3)
+            .exclude_ambiguous(false)
+            .generate()
+            .unwrap();
+        assert_matches_structure(pw.expose(), &[6, 6, 7, 7], '_', 2, 3, false);
+
+        // Single group: no separator emitted.
+        let single = TypeablePassword::builder()
+            .groups(&[28])
+            .separator('.')
+            .generate()
+            .unwrap();
+        assert!(!single.expose().contains('.'));
+        assert_matches_structure(single.expose(), &[28], '.', 1, 1, true);
+
+        // All lowercase (u=0, d=0).
+        let all_lower = TypeablePassword::builder()
+            .groups(&[7, 7, 7, 7])
+            .uppercase(0)
+            .digits(0)
+            .generate()
+            .unwrap();
+        assert_matches_structure(
+            all_lower.expose(),
+            &[7, 7, 7, 7],
+            '-',
+            0,
+            0,
+            true,
+        );
+
+        // Zero lowercase (u + d == N).
+        let no_lower = TypeablePassword::builder()
+            .groups(&[16, 16])
+            .uppercase(24)
+            .digits(8)
+            .generate()
+            .unwrap();
+        assert_matches_structure(
+            no_lower.expose(),
+            &[16, 16],
+            '-',
+            24,
+            8,
+            true,
+        );
+    }
+
+    #[test]
+    fn tiny_format_sampling_is_statistically_uniform() {
+        use std::collections::HashMap;
+
+        struct UniformCase {
+            groups: &'static [usize],
+            sep: char,
+            u: usize,
+            d: usize,
+            upper: &'static [u8],
+            digit: &'static [u8],
+            lower: &'static [u8],
+        }
+
+        let cases = [
+            UniformCase {
+                groups: &[2, 1],
+                sep: '-',
+                u: 1,
+                d: 1,
+                upper: b"AB",
+                digit: b"23",
+                lower: b"ab",
+            },
+            UniformCase {
+                groups: &[1, 2],
+                sep: '_',
+                u: 1,
+                d: 1,
+                upper: b"A",
+                digit: b"23",
+                lower: b"abc",
+            },
+            UniformCase {
+                groups: &[2, 2],
+                sep: '-',
+                u: 1,
+                d: 1,
+                upper: b"A",
+                digit: b"2",
+                lower: b"ab",
+            },
+            UniformCase {
+                groups: &[3],
+                sep: '-',
+                u: 0,
+                d: 0,
+                upper: b"AB",
+                digit: b"23",
+                lower: b"abc",
+            },
+            UniformCase {
+                groups: &[2, 1],
+                sep: '.',
+                u: 2,
+                d: 1,
+                upper: b"AB",
+                digit: b"23",
+                lower: b"ab",
+            },
+            UniformCase {
+                groups: &[1, 1, 2],
+                sep: '-',
+                u: 2,
+                d: 0,
+                upper: b"AB",
+                digit: b"23",
+                lower: b"ab",
+            },
+        ];
+
+        // Conservative smoke-test threshold using the Laurent-Massart tail
+        // bound for an approximating chi^2(df) distribution (Pearson's
+        // statistic is only approximately chi^2(df) at finite sample size).
+        const SAMPLES_PER_VALID: usize = 100;
+        const TAIL_T: f64 = 19.0;
+
+        for c in &cases {
+            let valid = enumerate_typeable_outputs(
+                c.groups,
+                c.sep as u8,
+                c.u,
+                c.d,
+                c.upper,
+                c.digit,
+                c.lower,
+            );
+            let mut builder = TypeablePassword::builder();
+            builder
+                .groups(c.groups)
+                .separator(c.sep)
+                .uppercase(c.u)
+                .digits(c.d)
+                .minimum_entropy_bits(1);
+            let policy = builder
+                .compile_with_alphabets(true, c.upper, c.digit, c.lower)
+                .unwrap();
+
+            let expected = SAMPLES_PER_VALID as f64;
+            let total = valid.len() * SAMPLES_PER_VALID;
+            let mut counts: HashMap<&str, usize> =
+                valid.iter().map(|s| (s.as_str(), 0)).collect();
+            for _ in 0..total {
+                let pw = policy.generate().unwrap();
+                let entry = counts.get_mut(pw.expose()).unwrap_or_else(|| {
+                    panic!("generated invalid output {:?}", pw.expose())
+                });
+                *entry += 1;
+            }
+            assert!(counts.values().all(|&cnt| cnt > 0));
+            let chi_sq: f64 = counts
+                .values()
+                .map(|&cnt| {
+                    let diff = cnt as f64 - expected;
+                    (diff * diff) / expected
+                })
+                .sum();
+            let df = (valid.len() - 1) as f64;
+            let threshold = df + 2.0 * (df * TAIL_T).sqrt() + 2.0 * TAIL_T;
+            assert!(
+                chi_sq < threshold,
+                "non-uniform sampling for groups={:?}: chi_sq={chi_sq:.2} \
+                 >= {threshold:.2} (df={df})",
+                c.groups,
+            );
+        }
     }
 }
