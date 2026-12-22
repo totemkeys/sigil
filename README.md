@@ -11,11 +11,12 @@ to be weak. Built for [Totem](https://github.com/totemkeys) and for AI agents
 that create credentials on your behalf.
 
 ```rust
-let pw = totem_sigil::password()?;  // 24 characters, ~155 bits
-let key = totem_sigil::token()?;    // 32 random bytes, URL-safe Base64
+let pw = totem_sigil::password()?;             // 24 characters, ~155 bits
+let typed = totem_sigil::typeable_password()?; // 31 characters, 4x7 grouped, ~138 bits
+let key = totem_sigil::token()?;               // 32 random bytes, URL-safe Base64
 
-println!("{pw}");                   // prints "[REDACTED]"
-vault.store(pw.expose());           // you have to ask for the real value
+println!("{pw}");                              // prints "[REDACTED]"
+vault.store(pw.expose());                      // you have to ask for the real value
 ```
 
 **Links:** [API docs](https://docs.rs/totem-sigil) ·
@@ -39,7 +40,7 @@ The defaults are good enough for most cases. When a site has rules, or you
 want branded API keys, use a builder:
 
 ```rust
-use totem_sigil::{Password, Token, TokenEncoding};
+use totem_sigil::{Password, Token, TokenEncoding, TypeablePassword};
 
 fn main() -> Result<(), totem_sigil::Error> {
     // A password policy for a picky site. `build()` checks the policy once and
@@ -51,6 +52,13 @@ fn main() -> Result<(), totem_sigil::Error> {
         .build()?;
     let pw = policy.generate()?;
 
+    // A grouped password for typing on Wi-Fi, TVs, or consoles, like
+    // `vtawsj-thu2jD-fbtfoyh-ogeajrn`.
+    let wifi_pw = TypeablePassword::builder()
+        .groups(&[6, 6, 7, 7])
+        .build()?
+        .generate()?;
+
     // A prefixed API key, like `ttm_Qx3...`
     let api_key = Token::builder()
         .prefix("ttm_")
@@ -59,6 +67,7 @@ fn main() -> Result<(), totem_sigil::Error> {
         .generate()?;
 
     assert_eq!(pw.len(), 32);
+    assert_eq!(wifi_pw.len(), 29);
     assert!(api_key.expose().starts_with("ttm_"));
     Ok(())
 }
@@ -117,6 +126,24 @@ required type is missing. Every valid password is equally likely. Before it
 generates anything, `build()` calculates how often a retry will be needed and
 rejects policies that would almost never succeed.
 
+### Grouped, typeable passwords
+
+Passwords you have to type by hand (Wi-Fi screens, TVs, consoles, another
+person's device) are awkward when every other character needs Shift or a symbol
+layer. `typeable_password()` produces four 7-character groups joined by `-`,
+mostly lowercase, with one uppercase letter and one digit at uniformly random
+positions and look-alike characters (`0`, `O`, `1`, `l`, `I`) removed — for
+example `vtawsjk-thu2jDq-fbtfoyh-ogeajrn`.
+
+Fixed separators add zero entropy and are excluded from the count. Because the
+uppercase, lowercase, and digit alphabets are disjoint, each placement of `u`
+uppercase slots and `d` digit slots across `N` letter slots corresponds to a
+disjoint set of `U^u * D^d * L^(N - u - d)` outputs. Across all
+`C(N, u) * C(N - u, d)` placements, there are
+`C(N, u) * C(N - u, d) * U^u * D^d * L^(N - u - d)` equally likely passwords.
+The default 31-character format provides about 137.9 bits of entropy (139.8
+with ambiguous characters allowed), clearing the 128-bit floor.
+
 ### Secrets that don't end up in logs
 
 Everything the crate generates is returned as a `Secret`:
@@ -142,7 +169,8 @@ proofs establish that:
 
 * the rejection threshold, the accept-or-reject decision, and the mapping of
   accepted draws give every outcome the same number of chances,
-* the big-integer math used to enforce the 128-bit limit is exact,
+* the big-integer math used to enforce the 128-bit limit, and the arithmetic
+  that evaluates the typeable-password count, are exact,
 * the Base64Url, Hex and Base32 encoders never panic, stay within their
   alphabets, and never map two different inputs to the same output.
 
@@ -155,8 +183,10 @@ describes exactly what is and isn't proven.
 
 * **You want something people memorize,** like passphrases or PINs. Reaching
   128 bits with Diceware takes about 10 words, which is too long to remember
-  and longer than bcrypt's 72-byte limit.
-  [More in the FAQ](https://github.com/totemkeys/sigil/blob/main/FAQ.md#why-no-passphrases-or-pins).
+  and longer than bcrypt's 72-byte limit. (If you need a secret people type
+  once from a password manager rather than memorize, use
+  `typeable_password()`.)
+  [More in the FAQ](https://github.com/totemkeys/sigil/blob/main/FAQ.md#why-typeable-passwords-and-what-formats-are-out-of-scope).
 * **You need guaranteed constant-time execution,** for example inside an SGX
   enclave facing a hostile neighbor. The code avoids branches and lookup
   tables that depend on secret values, but portable Rust can't guarantee

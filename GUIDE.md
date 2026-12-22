@@ -9,6 +9,7 @@ Table of contents
 
 * [Defaults](#defaults)
 * [Password policies](#password-policies)
+* [Typeable passwords](#typeable-passwords)
 * [Entropy floors and legacy platforms](#entropy-floors-and-legacy-platforms)
 * [Tokens and service prefixes](#tokens-and-service-prefixes)
 * [Handling secrets safely](#handling-secrets-safely)
@@ -26,9 +27,11 @@ use totem_sigil as sigil;
 
 fn main() -> Result<(), sigil::Error> {
     let pw = sigil::password()?;
+    let typed = sigil::typeable_password()?;
     let tok = sigil::token()?;
     assert_eq!(pw.len(), 24);
-    assert_eq!(tok.len(), 43); // 32 random bytes, unpadded Base64Url
+    assert_eq!(typed.len(), 31); // 4x7 grouped with '-', ~137.9 bits
+    assert_eq!(tok.len(), 43);   // 32 random bytes, unpadded Base64Url
     Ok(())
 }
 ```
@@ -41,6 +44,11 @@ What the defaults produce:
   (~154.9 bits of combinatorial min-entropy). Length 24 sits well above 128
   bits while staying comfortably under common 64-character form caps and
   bcrypt's 72-byte input limit.
+* **`typeable_password()`**: 31 ASCII characters arranged as four 7-character
+  groups joined by `'-'` (for example `vtawsjk-thu2jDq-fbtfoyh-ogeajrn`),
+  mostly lowercase with exactly 1 uppercase letter and 1 digit placed at
+  uniformly random letter positions and look-alike characters (`0`, `O`, `1`,
+  `l`, `I`) excluded (~137.9 bits).
 * **`token()`**: 32 cryptographically random bytes (256 bits) encoded as
   unpadded RFC 4648 URL-safe Base64 (43 ASCII characters).
 
@@ -95,11 +103,70 @@ Key options:
 
 ---
 
+### Typeable passwords
+
+Use `password()` for website logins; it packs more entropy into fewer
+characters and adapts to site symbol rules. Use `typeable_password()` or
+`TypeablePassword::builder()` for passwords humans must type by hand on
+devices (Wi-Fi screens, TVs, game consoles, or another person's device) —
+still >= 128 bits, not meant to be memorized:
+
+```rust
+use totem_sigil::TypeablePassword;
+
+fn main() -> Result<(), totem_sigil::Error> {
+    // 29 characters total (26 random slots + 3 hyphens), ~128.4 bits.
+    let policy = TypeablePassword::builder()
+        .groups(&[6, 6, 7, 7])
+        .separator('-')
+        .uppercase(1)
+        .digits(1)
+        .exclude_ambiguous(true)
+        .build()?;
+
+    let pw = policy.generate()?;
+    assert_eq!(pw.len(), 29);
+    assert!(pw.entropy_bits() > 128.0);
+    Ok(())
+}
+```
+
+Key options and rules:
+
+* **Groups**: `.groups(&[...])` accepts `1..=16` groups, each of size `>= 1`,
+  stored in a fixed stack table. Total output length including separators is
+  capped at `4096`. Separators sit at fixed boundaries and add zero entropy:
+  `&[6, 6, 7, 7]` (26 letter slots, 29 characters, ~128.4 bits) clears the
+  128-bit default floor, while `&[5, 5, 5, 5, 5]` (25 letter slots, also 29
+  characters, ~123.6 bits) is rejected unless you lower `minimum_entropy_bits`.
+* **Separator**: `.separator(char)` (default: `'-'`) must be printable
+  non-whitespace ASCII (`0x21..=0x7E`) and not alphanumeric, so separators
+  never collide with slot characters. When `exclude_ambiguous(true)` (default),
+  ambiguous punctuation (`|`) is also rejected with
+  `ErrorKind::InvalidSeparator`.
+* **Exact class counts**: `.uppercase(usize)` (default: `1`) and
+  `.digits(usize)` (default: `1`) set exact counts across all groups; the
+  remaining slots are lowercase. Positions are shuffled uniformly over all
+  slots, and `uppercase + digits` cannot exceed the total number of slots.
+* **Look-alike exclusion**: `.exclude_ambiguous(bool)` defaults to `true`,
+  removing `0`, `O`, `1`, `l`, `I`, and `|` (leaving 25 lowercase, 24
+  uppercase, and 8 digits).
+* **Exact entropy**: Every valid output is equally likely, with exact count
+  `C(N, u) * C(N - u, d) * U^u * D^d * L^(N - u - d)`.
+* **Repeated-character limits**: Some sites cap consecutive identical
+  characters (`max-consecutive: 2` rejects about 2.4% of default typeable
+  passwords; `max-consecutive: 3` rejects about 0.07%). If a site rejects a
+  generated password for consecutive repeats, simply generate another — the
+  resulting distribution stays uniform over the passwords that site accepts.
+
+---
+
 ### Entropy floors and legacy platforms
 
-Both `PasswordBuilder` and `TokenBuilder` enforce a **128-bit default minimum
-entropy floor** during `build()` and `generate()`, aligned with long-term
-cryptographic security-strength targets in NIST SP 800-57.
+`PasswordBuilder`, `TypeablePasswordBuilder`, and `TokenBuilder` all enforce a
+**128-bit default minimum entropy floor** during `build()` and `generate()`,
+aligned with long-term cryptographic security-strength targets in NIST SP
+800-57.
 
 * **Measuring strength before building**: Calling `builder.entropy_bits()`
   validates policy structure (alphabet, length, prefix, sampling feasibility)
@@ -223,6 +290,19 @@ fn main() {
         ErrorKind::InvalidSymbol(ch) => {
             eprintln!("disallowed symbol: {ch:?}");
         }
+        ErrorKind::InvalidSeparator(ch) => {
+            eprintln!("disallowed separator: {ch:?}");
+        }
+        ErrorKind::NoGroups => eprintln!("at least one group is required"),
+        ErrorKind::EmptyGroup { index } => {
+            eprintln!("group {index} cannot be empty");
+        }
+        ErrorKind::TooManyGroups { requested, maximum } => {
+            eprintln!("too many groups: {requested} > {maximum}");
+        }
+        ErrorKind::TooManyRequiredCharacters { required, slots } => {
+            eprintln!("required characters {required} exceed {slots} slots");
+        }
         _ => eprintln!("{err}"),
     }
 }
@@ -233,7 +313,8 @@ fn main() {
 ### Reusing generators across threads
 
 Calling `.build()?` compiles and validates a policy once into an immutable
-`Password` or `Token` generator that implements `Send + Sync`:
+`Password`, `TypeablePassword`, or `Token` generator that implements
+`Send + Sync`:
 
 ```rust
 use std::sync::Arc;

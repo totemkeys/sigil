@@ -1,5 +1,5 @@
 //! Minimal arbitrary-precision unsigned integer (base `2^64`, little-endian)
-//! used for exact integer inclusion-exclusion at entropy-floor boundaries,
+//! used for exact integer cardinality checks at entropy-floor boundaries,
 //! with Verus proofs of exact arithmetic and bit-length invariants.
 
 #[cfg(verus_only)]
@@ -114,6 +114,47 @@ proof fn lemma_limbs_val_zero_iff_empty(s: Seq<u64>)
     }
 }
 
+proof fn lemma_limbs_val_split(s: Seq<u64>, i: int)
+    requires
+        0 <= i <= s.len(),
+    ensures
+        limbs_val(s)
+            == limbs_val(s.subrange(0, i))
+                + limbs_val(s.subrange(i, s.len() as int))
+                    * pow2_nat(64 * (i as nat)),
+    decreases s.len() - i,
+{
+    if i == s.len() {
+        assert(s.subrange(0, i) =~= s);
+        assert(s.subrange(i, s.len() as int) =~= Seq::<u64>::empty());
+        assert(limbs_val(Seq::<u64>::empty()) == 0nat);
+    } else {
+        let rest = s.drop_last();
+        let last = s.last();
+        lemma_limbs_val_split(rest, i);
+        assert(rest.subrange(0, i) =~= s.subrange(0, i));
+        let hi = s.subrange(i, s.len() as int);
+        let hi_rest = rest.subrange(i, rest.len() as int);
+        assert(hi.drop_last() =~= hi_rest);
+        assert(hi.last() == last);
+        let k = (rest.len() - i) as nat;
+        assert(hi.len() - 1 == k);
+        assert(64 * (i as nat) + 64 * k == 64 * rest.len());
+        lemma_pow2_add(64 * (i as nat), 64 * k);
+        let p_i = pow2_nat(64 * (i as nat));
+        let p_k = pow2_nat(64 * k);
+        assert(
+            limbs_val(s)
+                == limbs_val(s.subrange(0, i)) + limbs_val(hi) * p_i
+        ) by (nonlinear_arith)
+            requires
+                limbs_val(s) == limbs_val(rest) + (last as nat) * (p_i * p_k),
+                limbs_val(rest)
+                    == limbs_val(s.subrange(0, i)) + limbs_val(hi_rest) * p_i,
+                limbs_val(hi) == limbs_val(hi_rest) + (last as nat) * p_k;
+    }
+}
+
 } // verus!
 
 #[cfg_attr(verus_only, verus_spec(
@@ -132,6 +173,7 @@ fn trim_leading_zeros(limbs: &mut Vec<u64>) {
         proof! {
             let s = limbs@;
             assert(s.last() == 0u64);
+            assert(0nat * pow2_nat(64 * ((s.len() - 1) as nat)) == 0nat);
             assert(limbs_val(s) == limbs_val(s.drop_last()));
         }
         limbs.pop();
@@ -147,7 +189,7 @@ fn trim_leading_zeros(limbs: &mut Vec<u64>) {
         is_normalized(final(limbs)@),
         limbs_val(final(limbs)@) == limbs_val(old(limbs)@) * (factor as nat),
 ))]
-fn mul_u64_limbs(limbs: &mut Vec<u64>, factor: u64) {
+pub(crate) fn mul_u64_limbs(limbs: &mut Vec<u64>, factor: u64) {
     if factor == 0 || limbs.is_empty() {
         limbs.clear();
         #[cfg(verus_only)]
@@ -276,6 +318,142 @@ fn mul_u64_limbs(limbs: &mut Vec<u64>, factor: u64) {
     } else {
         trim_leading_zeros(limbs);
     }
+}
+
+/// Divide a normalized little-endian base-`2^64` limb vector in place by
+/// `divisor > 0`, returning the remainder.
+#[cfg_attr(verus_only, verus_spec(rem =>
+    requires
+        is_normalized(old(limbs)@),
+        divisor > 0,
+    ensures
+        is_normalized(final(limbs)@),
+        rem < divisor,
+        limbs_val(final(limbs)@) * (divisor as nat) + (rem as nat)
+            == limbs_val(old(limbs)@),
+))]
+pub(crate) fn div_rem_u64_limbs(limbs: &mut Vec<u64>, divisor: u64) -> u64 {
+    assert!(divisor > 0, "BigUint division by zero");
+    let d = u128::from(divisor);
+    let len = limbs.len();
+    let mut rem: u128 = 0;
+    let mut i: usize = len;
+
+    #[cfg(verus_only)]
+    proof! {
+        assert(limbs@.subrange(len as int, len as int) =~= Seq::<u64>::empty());
+        assert(old(limbs)@.subrange(len as int, len as int) =~= Seq::<u64>::empty());
+        assert(limbs_val(Seq::<u64>::empty()) == 0nat);
+        assert(0nat * (divisor as nat) == 0nat);
+    }
+
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            i <= len,
+            len == limbs@.len(),
+            len == old(limbs)@.len(),
+            divisor > 0,
+            d == divisor as u128,
+            (rem as nat) < (divisor as nat),
+            forall|j: int| #![auto] 0 <= j < i as int ==>
+                limbs@[j] == old(limbs)@[j],
+            limbs_val(limbs@.subrange(i as int, len as int)) * (divisor as nat)
+                + (rem as nat)
+                == limbs_val(old(limbs)@.subrange(i as int, len as int)),
+        decreases i,
+    ))]
+    while i > 0 {
+        i -= 1;
+        let limb = limbs[i];
+        #[cfg(verus_only)]
+        proof! {
+            assert(
+                (rem as nat) * 0x1_0000_0000_0000_0000nat + (limb as nat)
+                    <= 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffffnat
+            ) by (nonlinear_arith)
+                requires
+                    (rem as nat) < (divisor as nat),
+                    (divisor as nat) <= 0xffff_ffff_ffff_ffffnat,
+                    (limb as nat) <= 0xffff_ffff_ffff_ffffnat;
+        }
+        let cur = rem * 0x1_0000_0000_0000_0000u128 + u128::from(limb);
+        let q = cur / d;
+        let r = cur % d;
+        #[cfg(verus_only)]
+        proof! {
+            let two64: nat = 0x1_0000_0000_0000_0000nat;
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(
+                cur as int,
+                d as int,
+            );
+            assert((r as nat) < (divisor as nat));
+            assert((q as nat) * (divisor as nat) + (r as nat) == (cur as nat))
+                by (nonlinear_arith)
+                requires
+                    (cur as int) == (d as int) * (q as int) + (r as int),
+                    (d as nat) == (divisor as nat);
+            assert((q as nat) < two64) by (nonlinear_arith)
+                requires
+                    (q as nat) * (divisor as nat) + (r as nat)
+                        == (rem as nat) * two64 + (limb as nat),
+                    (rem as nat) + 1 <= (divisor as nat),
+                    (limb as nat) < two64,
+                    (divisor as nat) >= 1;
+        }
+        #[cfg(verus_only)]
+        proof_decl! { let ghost prev_limbs = limbs@; }
+        limbs[i] = q as u64;
+        #[cfg(verus_only)]
+        proof! {
+            let two64: nat = 0x1_0000_0000_0000_0000nat;
+            lemma_pow2_64();
+            assert(pow2_nat(0) == 1nat);
+            assert(limbs_val(Seq::<u64>::empty()) == 0nat);
+
+            let old_hi_prev = old(limbs)@.subrange((i + 1) as int, len as int);
+            let old_hi_next = old(limbs)@.subrange(i as int, len as int);
+            lemma_limbs_val_split(old_hi_next, 1);
+            assert(old_hi_next.subrange(1, old_hi_next.len() as int) =~= old_hi_prev);
+            let old_head = old_hi_next.subrange(0, 1);
+            assert(old_head.drop_last() =~= Seq::<u64>::empty());
+            assert(old_head.last() == limb);
+            assert((limb as nat) * 1nat == limb as nat);
+            assert(limbs_val(old_head) == limb as nat);
+
+            let new_hi_prev = prev_limbs.subrange((i + 1) as int, len as int);
+            let new_hi_next = limbs@.subrange(i as int, len as int);
+            lemma_limbs_val_split(new_hi_next, 1);
+            assert(new_hi_next.subrange(1, new_hi_next.len() as int) =~= new_hi_prev);
+            let new_head = new_hi_next.subrange(0, 1);
+            assert(new_head.drop_last() =~= Seq::<u64>::empty());
+            assert(new_head.last() == q as u64);
+            assert((q as nat) * 1nat == q as nat);
+            assert(limbs_val(new_head) == q as nat);
+
+            assert(
+                limbs_val(new_hi_next) * (divisor as nat) + (r as nat)
+                    == limbs_val(old_hi_next)
+            ) by (nonlinear_arith)
+                requires
+                    limbs_val(old_hi_next)
+                        == (limb as nat) + limbs_val(old_hi_prev) * two64,
+                    limbs_val(new_hi_next)
+                        == (q as nat) + limbs_val(new_hi_prev) * two64,
+                    limbs_val(new_hi_prev) * (divisor as nat) + (rem as nat)
+                        == limbs_val(old_hi_prev),
+                    (q as nat) * (divisor as nat) + (r as nat)
+                        == (rem as nat) * two64 + (limb as nat);
+        }
+        rem = r;
+    }
+
+    #[cfg(verus_only)]
+    proof! {
+        assert(limbs@.subrange(0, len as int) =~= limbs@);
+        assert(old(limbs)@.subrange(0, len as int) =~= old(limbs)@);
+    }
+    trim_leading_zeros(limbs);
+    rem as u64
 }
 
 /// Add `b` into `a` in place.
@@ -721,8 +899,18 @@ impl BigUint {
         }
     }
 
+    pub(crate) fn from_normalized_limbs(limbs: Vec<u64>) -> BigUint {
+        debug_assert!(limbs.last().is_none_or(|&top| top != 0));
+        BigUint { limbs }
+    }
+
     pub(crate) fn mul_u64(&mut self, factor: u64) {
         mul_u64_limbs(&mut self.limbs, factor);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn div_rem_u64(&mut self, divisor: u64) -> u64 {
+        div_rem_u64_limbs(&mut self.limbs, divisor)
     }
 
     pub(crate) fn pow(base: usize, exp: usize) -> BigUint {
@@ -818,5 +1006,31 @@ mod tests {
         a.mul_u64(0);
         assert!(a.limbs.is_empty());
         assert_eq!(a.bit_len(), 0);
+    }
+
+    #[test]
+    fn div_rem_u64_handles_multi_limb_exact_and_remainder() {
+        // 0 / d == 0 rem 0.
+        let mut z = BigUint::from_u64(0);
+        assert_eq!(z.div_rem_u64(7), 0);
+        assert!(z.limbs.is_empty());
+
+        // Exact multi-limb round-trip: (2^130 + 17) * 97 / 97.
+        let mut x = BigUint::pow(2, 130);
+        x.add_assign(&BigUint::from_u64(17));
+        let original = x.clone();
+        x.mul_u64(97);
+        assert_eq!(x.div_rem_u64(97), 0);
+        assert_eq!(x, original);
+
+        // Non-zero remainder across limb boundary: (2^64 + 7) = 3 * 6148914691236517207 + 2.
+        let mut y = BigUint { limbs: vec![7, 1] };
+        assert_eq!(y.div_rem_u64(3), 2);
+        assert_eq!(y.limbs, vec![6_148_914_691_236_517_207]);
+
+        // Quotient shrinks to zero when dividend < divisor.
+        let mut small = BigUint::from_u64(5);
+        assert_eq!(small.div_rem_u64(10), 5);
+        assert!(small.limbs.is_empty());
     }
 }

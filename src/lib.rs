@@ -2,25 +2,28 @@
 Cryptographically strong password and token generator built for **Totem** and
 AI agents.
 
-Call [`password()`] or [`token()`] for a strong secret with no setup. When a
-site has its own password rules, or you want a different token format, use
-[`Password::builder()`] or [`Token::builder()`].
+Call [`password()`], [`typeable_password()`], or [`token()`] for a strong
+secret with no setup. When a site has its own password rules, or you want a
+different format, use [`Password::builder()`], [`TypeablePassword::builder()`],
+or [`Token::builder()`].
 
 # Example: one-liners
 
-This example generates a password and an opaque cryptographic token using
-strong defaults. Returned [`Secret`] values redact themselves in logs and scrub
-memory on drop.
+This example generates a password, a human-typeable password, and an opaque
+cryptographic token using strong defaults. Returned [`Secret`] values redact
+themselves in logs and scrub memory on drop.
 
 ```
 use totem_sigil as sigil;
 
-let pw = sigil::password()?; // 24 chars, all classes (~154.9 bits)
-let token = sigil::token()?; // 32 random bytes, Base64Url (256 bits)
+let pw = sigil::password()?;             // 24 chars, all classes (~154.9 bits)
+let typed = sigil::typeable_password()?; // 31 chars, 4x7 grouped (~137.9 bits)
+let token = sigil::token()?;             // 32 random bytes, Base64Url (256 bits)
 
 assert_eq!(format!("{pw}"), "[REDACTED]");
 assert_eq!(format!("{pw:?}"), "Secret([REDACTED])");
 assert_eq!(pw.expose().chars().count(), 24);
+assert_eq!(typed.len(), 31);
 assert_eq!(token.entropy_bits(), 256.0);
 # Ok::<(), totem_sigil::Error>(())
 ```
@@ -50,7 +53,7 @@ let api_key = Token::builder()
 
 assert!(api_key.expose().starts_with("ttm_"));
 
-// Both builders enforce a 128-bit default floor, aligned with long-term
+// All builders enforce a 128-bit default floor, aligned with long-term
 // security-strength targets in NIST SP 800-57. For legacy platforms that cap
 // password length (e.g. 16 chars), opt down explicitly; for crown-jewel keys,
 // opt up (e.g. 256 bits).
@@ -96,6 +99,7 @@ pub use crate::{
     password::{Password, PasswordBuilder},
     secret::Secret,
     token::{Token, TokenBuilder, TokenEncoding},
+    typeable::{TypeablePassword, TypeablePasswordBuilder},
 };
 
 mod bigint;
@@ -106,6 +110,7 @@ mod password;
 mod rng;
 mod secret;
 mod token;
+mod typeable;
 
 /// Generate a strong 24-character password containing uppercase letters,
 /// lowercase letters, digits, and symbols (~154.9 bits of entropy).
@@ -125,6 +130,30 @@ mod token;
 /// ```
 pub fn password() -> Result<Secret, Error> {
     Password::new().generate()
+}
+
+/// Generate a strong 31-character human-typeable password (`[7, 7, 7, 7]`
+/// joined by `'-'`, mostly lowercase with 1 uppercase letter and 1 digit at
+/// uniformly random positions, look-alikes excluded; ~137.9 bits of entropy).
+///
+/// Designed for secrets humans must type on Wi-Fi screens, TVs, consoles, or
+/// other people's devices — not for memorization. For custom group sizes,
+/// separators, or class counts, use [`TypeablePassword::builder`].
+///
+/// # Errors
+///
+/// Returns an error if the OS CSPRNG fails.
+///
+/// # Example
+///
+/// ```
+/// let pw = totem_sigil::typeable_password()?;
+/// assert_eq!(pw.len(), 31);
+/// assert!(pw.entropy_bits() > 137.0);
+/// # Ok::<(), totem_sigil::Error>(())
+/// ```
+pub fn typeable_password() -> Result<Secret, Error> {
+    TypeablePassword::new().generate()
 }
 
 /// Generate a 256-bit (32-byte) cryptographic token encoded as unpadded

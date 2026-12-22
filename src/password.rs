@@ -7,16 +7,16 @@ use crate::{
     secret::Secret,
 };
 
-const UPPERCASE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-const LOWERCASE: &str = "abcdefghijklmnopqrstuvwxyz";
-const DIGITS: &str = "0123456789";
+pub(crate) const UPPERCASE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+pub(crate) const LOWERCASE: &str = "abcdefghijklmnopqrstuvwxyz";
+pub(crate) const DIGITS: &str = "0123456789";
 /// Default printable ASCII symbols excluding quotes, backticks, backslashes,
 /// common international dead keys (`^`, `~`), and whitespace to avoid common
 /// quoting, escaping, and dead-key issues.
 const DEFAULT_SYMBOLS: &str = "!@#$%&*()-_=+[]{}|;:,.<>?/";
 /// Characters commonly confused visually across fonts (`0`, `O`, `1`, `l`,
 /// `I`, `|`).
-const AMBIGUOUS: &str = "0O1lI|";
+pub(crate) const AMBIGUOUS: &str = "0O1lI|";
 
 // Compile-time check that every default class is non-empty, printable ASCII
 // (`0x21..=0x7e`), and free of duplicates across classes, backing the `expect`
@@ -48,10 +48,10 @@ const _: () = {
 const DEFAULT_LENGTH: usize = 24;
 /// Default minimum entropy floor in bits, aligned with long-term cryptographic
 /// security-strength targets in NIST SP 800-57.
-const DEFAULT_MIN_ENTROPY_BITS: u32 = 128;
+pub(crate) const DEFAULT_MIN_ENTROPY_BITS: u32 = 128;
 /// Upper safety cap on password length so untrusted or agent-supplied lengths
 /// cannot trigger excessive allocations or OOM aborts.
-const MAX_PASSWORD_LENGTH: usize = 4096;
+pub(crate) const MAX_PASSWORD_LENGTH: usize = 4096;
 const MAX_REJECTION_TRIALS: usize = 4_096;
 const MAX_FAILURE_PROB: f64 = 1e-9;
 
@@ -217,13 +217,53 @@ impl Password {
 
 /// Convert a zeroized buffer of printable ASCII bytes into a
 /// `Zeroizing<String>` without copying or reallocating.
-fn ascii_bytes_into_zeroizing_string(
+pub(crate) fn ascii_bytes_into_zeroizing_string(
     mut bytes: Zeroizing<Vec<u8>>,
 ) -> Zeroizing<String> {
     let raw = std::mem::take(&mut *bytes);
     let s = String::from_utf8(raw)
         .expect("all password pool bytes are validated printable ASCII");
     Zeroizing::new(s)
+}
+
+/// Enforce a minimum combinatorial entropy floor in bits against an `f64`
+/// estimate, falling back to exact integer cardinality only near the
+/// enforcement threshold or near an integer bit boundary (so `actual_bits`
+/// metadata never disagrees across floors).
+///
+/// Zero-entropy policies are always rejected regardless of `min_entropy_bits`.
+/// Returns the (possibly clamped) `f64` entropy when the floor is satisfied.
+pub(crate) fn enforce_entropy_floor(
+    mut entropy_bits: f64,
+    min_entropy_bits: u32,
+    exact_count: impl FnOnce() -> BigUint,
+) -> Result<f64, Error> {
+    let min_bits = min_entropy_bits.max(1);
+    let min_f64 = f64::from(min_bits);
+    if entropy_bits < min_f64 - 1.0 {
+        let actual = if entropy_bits <= 0.0 {
+            0
+        } else if (entropy_bits - entropy_bits.round()).abs() < 1e-6 {
+            exact_count().bit_len().saturating_sub(1) as u32
+        } else {
+            entropy_bits.floor() as u32
+        };
+        return Err(Error::insufficient_entropy(actual, min_bits));
+    }
+    if entropy_bits <= min_f64 + 1.0 {
+        let bit_len = exact_count().bit_len();
+        // `C >= 2^min_bits` iff `bit_len(C) > min_bits`.
+        if bit_len <= (min_bits as usize) {
+            let actual = bit_len.saturating_sub(1) as u32;
+            return Err(Error::insufficient_entropy(actual, min_bits));
+        }
+        // Exact cardinality proved true entropy >= min_bits, so never report
+        // a rounded float below the enforced floor.
+        if entropy_bits < min_f64 {
+            entropy_bits = min_f64;
+        }
+    }
+    Ok(entropy_bits)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -541,17 +581,11 @@ impl PasswordBuilder {
             (SamplingStrategy::Rejection { target_mask }, entropy)
         };
 
-        // Enforce the minimum entropy floor. Fast-fail when the `f64` estimate
-        // is more than 1 bit below `min_bits`, using exact integer cardinality
-        // only near the enforcement boundary or near an integer bit boundary
-        // (so `actual_bits` metadata never disagrees across floors).
         if enforce_min_entropy {
-            let min_bits = self.min_entropy_bits.max(1);
-            let min_f64 = f64::from(min_bits);
-            if entropy_bits < min_f64 - 1.0 {
-                let actual = if entropy_bits <= 0.0 {
-                    0
-                } else if (entropy_bits - entropy_bits.round()).abs() < 1e-6 {
+            entropy_bits = enforce_entropy_floor(
+                entropy_bits,
+                self.min_entropy_bits,
+                || {
                     exact_valid_count(
                         self.length,
                         pool_bytes.len(),
@@ -560,34 +594,8 @@ impl PasswordBuilder {
                         &required_classes,
                         classes_disjoint,
                     )
-                    .bit_len()
-                    .saturating_sub(1) as u32
-                } else {
-                    entropy_bits.floor() as u32
-                };
-                return Err(Error::insufficient_entropy(actual, min_bits));
-            }
-            if entropy_bits <= min_f64 + 1.0 {
-                let exact_count = exact_valid_count(
-                    self.length,
-                    pool_bytes.len(),
-                    &pool_masks,
-                    k,
-                    &required_classes,
-                    classes_disjoint,
-                );
-                let bit_len = exact_count.bit_len();
-                // `C >= 2^min_bits` iff `bit_len(C) > min_bits`.
-                if bit_len <= (min_bits as usize) {
-                    let actual = bit_len.saturating_sub(1) as u32;
-                    return Err(Error::insufficient_entropy(actual, min_bits));
-                }
-                // Exact cardinality proved true entropy >= min_bits, so never
-                // report a rounded float below the enforced floor.
-                if entropy_bits < min_f64 {
-                    entropy_bits = min_f64;
-                }
-            }
+                },
+            )?;
         }
 
         Ok(Password {
@@ -923,6 +931,18 @@ mod tests {
             );
         }
         assert_eq!(DEFAULT_SYMBOLS.len(), 26);
+    }
+
+    #[test]
+    fn shared_alphabets_have_expected_sizes_with_and_without_ambiguous() {
+        let filtered_len =
+            |s: &str| s.chars().filter(|&c| !AMBIGUOUS.contains(c)).count();
+        assert_eq!(UPPERCASE.len(), 26);
+        assert_eq!(LOWERCASE.len(), 26);
+        assert_eq!(DIGITS.len(), 10);
+        assert_eq!(filtered_len(UPPERCASE), 24);
+        assert_eq!(filtered_len(LOWERCASE), 25);
+        assert_eq!(filtered_len(DIGITS), 8);
     }
 
     #[test]
@@ -1707,5 +1727,24 @@ mod tests {
                 .build()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn enforce_entropy_floor_skips_exact_count_outside_boundary_and_clamps() {
+        let never =
+            || -> BigUint { panic!("exact_count should not be called") };
+        assert_eq!(enforce_entropy_floor(135.5, 128, never).unwrap(), 135.5);
+        assert_eq!(
+            enforce_entropy_floor(103.3, 128, never).unwrap_err().kind(),
+            &ErrorKind::InsufficientEntropy {
+                actual_bits: 103,
+                minimum_bits: 128,
+            },
+        );
+        // Estimate rounded slightly below min_bits, exact count == 2^128 -> clamp to 128.0.
+        let clamped =
+            enforce_entropy_floor(127.9999999, 128, || BigUint::pow(2, 128))
+                .unwrap();
+        assert_eq!(clamped, 128.0);
     }
 }
