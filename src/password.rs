@@ -7,16 +7,16 @@ use crate::{
     secret::Secret,
 };
 
-const UPPERCASE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-const LOWERCASE: &str = "abcdefghijklmnopqrstuvwxyz";
-const DIGITS: &str = "0123456789";
+pub(crate) const UPPERCASE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+pub(crate) const LOWERCASE: &str = "abcdefghijklmnopqrstuvwxyz";
+pub(crate) const DIGITS: &str = "0123456789";
 /// Default printable ASCII symbols excluding quotes, backticks, backslashes,
 /// common international dead keys (`^`, `~`), and whitespace to avoid common
 /// quoting, escaping, and dead-key issues.
 const DEFAULT_SYMBOLS: &str = "!@#$%&*()-_=+[]{}|;:,.<>?/";
 /// Characters commonly confused visually across fonts (`0`, `O`, `1`, `l`,
 /// `I`, `|`).
-const AMBIGUOUS: &str = "0O1lI|";
+pub(crate) const AMBIGUOUS: &str = "0O1lI|";
 
 // Compile-time check that every default class is non-empty, printable ASCII
 // (`0x21..=0x7e`), and free of duplicates across classes, backing the `expect`
@@ -48,10 +48,10 @@ const _: () = {
 const DEFAULT_LENGTH: usize = 24;
 /// Default minimum entropy floor in bits, aligned with long-term cryptographic
 /// security-strength targets in NIST SP 800-57.
-const DEFAULT_MIN_ENTROPY_BITS: u32 = 128;
+pub(crate) const DEFAULT_MIN_ENTROPY_BITS: u32 = 128;
 /// Upper safety cap on password length so untrusted or agent-supplied lengths
 /// cannot trigger excessive allocations or OOM aborts.
-const MAX_PASSWORD_LENGTH: usize = 4096;
+pub(crate) const MAX_PASSWORD_LENGTH: usize = 4096;
 const MAX_REJECTION_TRIALS: usize = 4_096;
 const MAX_FAILURE_PROB: f64 = 1e-9;
 
@@ -217,7 +217,7 @@ impl Password {
 
 /// Convert a zeroized buffer of printable ASCII bytes into a
 /// `Zeroizing<String>` without copying or reallocating.
-fn ascii_bytes_into_zeroizing_string(
+pub(crate) fn ascii_bytes_into_zeroizing_string(
     mut bytes: Zeroizing<Vec<u8>>,
 ) -> Zeroizing<String> {
     let raw = std::mem::take(&mut *bytes);
@@ -923,6 +923,18 @@ mod tests {
             );
         }
         assert_eq!(DEFAULT_SYMBOLS.len(), 26);
+    }
+
+    #[test]
+    fn shared_alphabets_have_expected_sizes_with_and_without_ambiguous() {
+        let filtered_len =
+            |s: &str| s.chars().filter(|&c| !AMBIGUOUS.contains(c)).count();
+        assert_eq!(UPPERCASE.len(), 26);
+        assert_eq!(LOWERCASE.len(), 26);
+        assert_eq!(DIGITS.len(), 10);
+        assert_eq!(filtered_len(UPPERCASE), 24);
+        assert_eq!(filtered_len(LOWERCASE), 25);
+        assert_eq!(filtered_len(DIGITS), 8);
     }
 
     #[test]
