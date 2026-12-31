@@ -1,3 +1,28 @@
+Unreleased
+==========
+
+Added:
+
+* Human-typeable random passwords via `totem_sigil::typeable_password()`,
+  `TypeablePassword`, and `TypeablePasswordBuilder`. Defaults to four
+  7-character groups joined by `'-'` with 1 uppercase letter and 1 digit at
+  uniformly random positions and look-alike characters (`0`, `O`, `1`, `l`,
+  `I`, `|`) excluded (31 characters, ~137.9 bits).
+* Structured `ErrorKind` variants for typeable-password validation:
+  `InvalidSeparator`, `NoGroups`, `EmptyGroup`, `TooManyGroups`, and
+  `TooManyRequiredCharacters`.
+* Exact cardinality counting (`C(N, u) * C(N - u, d) * U^u * D^d * L^(N - u - d)`)
+  and uniform slot-kind shuffle sampling with unconditional three-alphabet
+  draws into a zeroized buffer and branchless character selection, enforcing
+  the same 128-bit default entropy floor as `Password` and `Token`.
+* Verus proofs for `BigUint` `u64` division (`div_rem_u64_limbs`), saturating
+  group-length summing, and the arithmetic that evaluates the
+  `TypeablePassword` count (binomial coefficients, powers, and exact
+  divisibility of every binomial step).
+* Typeable mode in the site-compatibility harness
+  (`make site-compat FORMAT=typeable`).
+
+
 0.2.0 (2026-12-15)
 ==================
 A hardening release. The public API and the format of generated passwords and

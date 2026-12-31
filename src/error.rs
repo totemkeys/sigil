@@ -21,6 +21,31 @@ impl Error {
         Error { kind: ErrorKind::InvalidSymbol(ch) }
     }
 
+    pub(crate) fn invalid_separator(ch: char) -> Error {
+        Error { kind: ErrorKind::InvalidSeparator(ch) }
+    }
+
+    pub(crate) fn no_groups() -> Error {
+        Error { kind: ErrorKind::NoGroups }
+    }
+
+    pub(crate) fn empty_group(index: usize) -> Error {
+        Error { kind: ErrorKind::EmptyGroup { index } }
+    }
+
+    pub(crate) fn too_many_groups(requested: usize, maximum: usize) -> Error {
+        Error { kind: ErrorKind::TooManyGroups { requested, maximum } }
+    }
+
+    pub(crate) fn too_many_required_characters(
+        required: usize,
+        slots: usize,
+    ) -> Error {
+        Error {
+            kind: ErrorKind::TooManyRequiredCharacters { required, slots },
+        }
+    }
+
     pub(crate) fn invalid_prefix(ch: char) -> Error {
         Error { kind: ErrorKind::InvalidPrefix(ch) }
     }
@@ -75,6 +100,33 @@ pub enum ErrorKind {
     /// A custom symbol is not a printable non-whitespace ASCII character
     /// (`0x21..=0x7E`).
     InvalidSymbol(char),
+    /// A typeable-password separator is not a printable non-whitespace
+    /// non-alphanumeric ASCII character (`0x21..=0x7E`), or is an ambiguous
+    /// character (such as `'|'`) while `exclude_ambiguous` is enabled.
+    InvalidSeparator(char),
+    /// No character groups were provided for a typeable password.
+    NoGroups,
+    /// A typeable-password group has size `0`.
+    EmptyGroup {
+        /// Zero-based index of the empty group.
+        index: usize,
+    },
+    /// The number of typeable-password groups exceeds the supported cap.
+    TooManyGroups {
+        /// The number of groups passed by the caller.
+        requested: usize,
+        /// The maximum supported number of groups.
+        maximum: usize,
+    },
+    /// The sum of required uppercase and digit counts exceeds the total number
+    /// of letter slots in a typeable password.
+    TooManyRequiredCharacters {
+        /// The sum of requested uppercase and digit counts (saturating at
+        /// `usize::MAX`).
+        required: usize,
+        /// The total number of letter slots across all configured groups.
+        slots: usize,
+    },
     /// A token prefix contains a character outside `[A-Za-z0-9_-]`.
     InvalidPrefix(char),
     /// A token prefix exceeds the maximum allowed length.
@@ -133,6 +185,38 @@ impl std::fmt::Display for Error {
                     f,
                     "custom symbol {ch:?} is not a printable non-whitespace \
                      ASCII character (0x21..=0x7E)",
+                )
+            }
+            ErrorKind::InvalidSeparator(ch) => {
+                write!(
+                    f,
+                    "typeable password separator {ch:?} is not allowed \
+                     (expected printable non-whitespace non-alphanumeric \
+                     ASCII, excluding ambiguous characters when enabled)",
+                )
+            }
+            ErrorKind::NoGroups => {
+                write!(f, "typeable password must have at least one group")
+            }
+            ErrorKind::EmptyGroup { index } => {
+                write!(
+                    f,
+                    "typeable password group at index {index} must have size \
+                     at least 1",
+                )
+            }
+            ErrorKind::TooManyGroups { requested, maximum } => {
+                write!(
+                    f,
+                    "requested {requested} groups, exceeding the maximum \
+                     supported {maximum}",
+                )
+            }
+            ErrorKind::TooManyRequiredCharacters { required, slots } => {
+                write!(
+                    f,
+                    "required character count {required} exceeds the {slots} \
+                     available letter slots",
                 )
             }
             ErrorKind::InvalidPrefix(ch) => {
@@ -194,6 +278,23 @@ mod tests {
                 .contains("digits")
         );
         assert!(Error::invalid_symbol('\0').to_string().contains("\\0"));
+        assert!(
+            Error::invalid_separator('a')
+                .to_string()
+                .contains("non-alphanumeric")
+        );
+        assert!(Error::no_groups().to_string().contains("at least one group"));
+        assert!(Error::empty_group(2).to_string().contains("index 2"));
+        assert!(
+            Error::too_many_groups(17, 16)
+                .to_string()
+                .contains("maximum supported 16")
+        );
+        assert!(
+            Error::too_many_required_characters(29, 28)
+                .to_string()
+                .contains("28 available")
+        );
         assert!(Error::invalid_prefix(' ').to_string().contains("' '"));
         assert!(
             Error::prefix_too_long(20, 12).to_string().contains("12 bytes")

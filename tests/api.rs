@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use totem_sigil as sigil;
-use totem_sigil::{Password, Secret, Token, TokenEncoding};
+use totem_sigil::{Password, Secret, Token, TokenEncoding, TypeablePassword};
 
 #[test]
 fn generators_and_secrets_are_send_and_sync() {
@@ -9,6 +9,7 @@ fn generators_and_secrets_are_send_and_sync() {
 
     assert_send_sync::<Secret>();
     assert_send_sync::<Password>();
+    assert_send_sync::<TypeablePassword>();
     assert_send_sync::<Token>();
 }
 
@@ -20,6 +21,14 @@ fn top_level_one_liners_work_and_are_unique() {
         assert_eq!(pw.expose().chars().count(), 24);
         assert!(pw.entropy_bits() > 154.5);
         assert!(seen.insert(pw.expose().to_owned()));
+
+        let typed = sigil::typeable_password().unwrap();
+        assert_eq!(typed.len(), 31);
+        assert!(typed.entropy_bits() > 137.5);
+        let groups: Vec<&str> = typed.expose().split('-').collect();
+        assert_eq!(groups.len(), 4);
+        assert!(groups.iter().all(|g| g.len() == 7));
+        assert!(seen.insert(typed.expose().to_owned()));
 
         let tok = sigil::token().unwrap();
         assert_eq!(tok.len(), 43);
@@ -55,6 +64,28 @@ fn compiled_generators_are_reusable_across_threads() {
     let outputs: HashSet<String> =
         handles.into_iter().map(|h| h.join().unwrap()).collect();
     assert_eq!(outputs.len(), 4);
+
+    let typeable = std::sync::Arc::new(
+        TypeablePassword::builder().groups(&[6, 6, 7, 7]).build().unwrap(),
+    );
+    let expected_typeable_entropy = typeable.entropy_bits();
+    let typeable_handles: Vec<_> = (0..4)
+        .map(|_| {
+            let policy = std::sync::Arc::clone(&typeable);
+            std::thread::spawn(move || {
+                let pw = policy.generate().unwrap();
+                assert_eq!(pw.len(), 29);
+                assert!(
+                    (pw.entropy_bits() - expected_typeable_entropy).abs()
+                        < 1e-12
+                );
+                pw.expose().to_owned()
+            })
+        })
+        .collect();
+    let typeable_outputs: HashSet<String> =
+        typeable_handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(typeable_outputs.len(), 4);
 }
 
 #[test]
@@ -65,6 +96,12 @@ fn policy_entropy_matches_generated_secret_entropy() {
     let expected = builder.entropy_bits().unwrap();
     let secret = builder.generate().unwrap();
     assert!((secret.entropy_bits() - expected).abs() < 1e-12);
+
+    let mut typed_builder = TypeablePassword::builder();
+    typed_builder.groups(&[6, 6, 7, 7]).uppercase(2).digits(1);
+    let expected_typed = typed_builder.entropy_bits().unwrap();
+    let typed = typed_builder.generate().unwrap();
+    assert!((typed.entropy_bits() - expected_typed).abs() < 1e-12);
 
     let tok_gen = Token::builder()
         .bytes(24)
